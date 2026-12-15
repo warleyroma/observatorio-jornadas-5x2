@@ -1,0 +1,4 @@
+cenario,regime,horas_semanais,horas_dia_media,folgas_consecutivas,autonomia_folga,setor,porte,horizonte,bem_estar_medio,bem_estar_p05,bem_estar_p95,sono_medio_h,contratacao_est_pct,rotatividade_proj,is_observed_data,evidence_label
+Base 6x1 (44h),6x1,44.0,7.33,False,False,Comércio varejista,Média,medium_3_12m,4.53,3.45,5.6,6.07,1.04,0.311,False,SIMULAÇÃO PARAMÉTRICA / MONTE CARLO (NÃO OBSERVADO)
+5x2 44h folgas seguidas,5x2,44.0,8.8,True,True,Comércio varejista,Média,medium_3_12m,6.04,4.95,7.15,6.32,0.99,0.309,False,SIMULAÇÃO PARAMÉTRICA / MONTE CARLO (NÃO OBSERVADO)
+5x2 36h folgas seguidas + escolha,5x2,36.0,7.2,True,True,Comércio varejista,Média,medium_3_12m,6.37,5.33,7.38,6.32,2.2,0.311,False,SIMULAÇÃO PARAMÉTRICA / MONTE CARLO (NÃO OBSERVADO)

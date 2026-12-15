@@ -1,0 +1,6 @@
+municipio_ibge,cnae_classe,cbo_2002,horas_contratuais_semanais,remuneracao_media_nominal,faixa_tamanho_estabelecimento,vinculo_ativo_dez,is_observed,identifica_escala_5x2_diretamente
+210530,47113,521110,44,1950.0,5,1,True,False
+210530,47113,521110,44,2020.5,5,1,True,False
+210530,62015,212405,40,5400.0,6,1,True,False
+210530,86101,322205,36,3100.0,7,1,True,False
+355030,47113,421125,44,2280.0,6,1,True,False

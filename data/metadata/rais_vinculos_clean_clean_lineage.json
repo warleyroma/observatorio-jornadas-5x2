@@ -1,0 +1,12 @@
+{
+  "dataset_id": "rais_vinculos_clean",
+  "layer": "clean",
+  "source_system": "MTE RAIS Local (1 arquivos)",
+  "extraction_timestamp_utc": "2026-12-15T13:20:42.949726+00:00",
+  "record_count": 5,
+  "is_observed_data": true,
+  "notes": "Microdados formais RAIS normalizados. Não identifica escala 5x2 vs 6x1 diretamente.",
+  "schema_version": "1.0.0",
+  "saved_path": "/content/observatorio_5x2/data/clean/rais_vinculos_clean.csv",
+  "recorded_at_utc": "2026-12-15T13:20:42.950637+00:00"
+}

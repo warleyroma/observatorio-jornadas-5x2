@@ -1,0 +1,11 @@
+{
+  "generated_at_utc": "2026-12-15T13:17:28.634891+00:00",
+  "is_observed_data": false,
+  "official_sources_count": 5,
+  "any_official_source_identifies_5x2_directly": false,
+  "scenarios_compared": 3,
+  "artifacts": {
+    "scenarios_comparison_csv": "/content/observatorio_5x2/data/analytical/executive_scenarios_comparison.csv",
+    "worker_kpis_csv": "/content/observatorio_5x2/data/analytical/executive_worker_kpis.csv"
+  }
+}

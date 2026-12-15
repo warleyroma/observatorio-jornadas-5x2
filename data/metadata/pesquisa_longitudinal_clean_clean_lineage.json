@@ -1,0 +1,12 @@
+{
+  "dataset_id": "pesquisa_longitudinal_clean",
+  "layer": "clean",
+  "source_system": "Pesquisa Original Observatório 5x2 (pesquisa_longitudinal_exemplo.csv)",
+  "extraction_timestamp_utc": "2026-12-15T13:20:42.962384+00:00",
+  "record_count": 4,
+  "is_observed_data": true,
+  "notes": "Base longitudinal validada pelo orçamento físico de 24h (T0-T12).",
+  "schema_version": "1.0.0",
+  "saved_path": "/content/observatorio_5x2/data/clean/pesquisa_longitudinal_clean.csv",
+  "recorded_at_utc": "2026-12-15T13:20:42.963233+00:00"
+}

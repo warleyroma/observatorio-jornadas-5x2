@@ -1,0 +1,5 @@
+respondent_id,wave,escala_atual,horas_semanais,deslocamento_min,sono_dias_uteis,time_budget_valid,is_observed_data
+RESP_001,T0,6x1,44.0,90.0,6.2,True,True
+RESP_001,T3,5x2,40.0,90.0,7.0,True,True
+RESP_002,T0,6x1,44.0,120.0,5.8,True,True
+RESP_003,T0,5x2,36.0,60.0,7.4,True,True

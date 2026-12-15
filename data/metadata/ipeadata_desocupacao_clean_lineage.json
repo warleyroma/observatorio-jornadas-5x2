@@ -1,0 +1,12 @@
+{
+  "dataset_id": "ipeadata_desocupacao",
+  "layer": "clean",
+  "source_system": "IPEADATA (PNADC12_TDESOC12)",
+  "extraction_timestamp_utc": "2026-12-15T13:17:28.578596+00:00",
+  "record_count": 176,
+  "is_observed_data": true,
+  "notes": "Ipeadata — Taxa de desocupação (PNAD Contínua) | Janela de referência: Série histórica completa disponível (com recorte analítico 2016–2026 e foco conjuntural 2023–2026) | Identifica escala 5x2 diretamente: False",
+  "schema_version": "1.0.0",
+  "saved_path": "/content/observatorio_5x2/data/clean/ipeadata_desocupacao.csv",
+  "recorded_at_utc": "2026-12-15T13:17:28.580202+00:00"
+}

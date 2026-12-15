@@ -1,0 +1,359 @@
+{
+  "is_observed_data": false,
+  "any_official_source_identifies_5x2_directly": false,
+  "series_count": 4,
+  "forecasts": {
+    "pnadc_t4093_ocupados_br": {
+      "dataset_id": "pnadc_t4093_ocupados_br",
+      "series_description": "PNAD Contínua — Pessoas ocupadas (mil pessoas)",
+      "observations_used": 40,
+      "last_observed_period": "3º trimestre 2026",
+      "last_observed_value": 103638.0,
+      "horizon_steps": 8,
+      "backtest_mae": 2126.3769,
+      "backtest_rmse": 2281.9889,
+      "backtest_mape_pct": 2.0807,
+      "is_observed_data": false,
+      "evidence_type": "empirical_time_series_forecast",
+      "directly_identifies_5x2": false,
+      "forecast_table": [
+        {
+          "step_ahead": 1,
+          "point_forecast": 103915.5083,
+          "p05": 95673.9545,
+          "p50": 105355.8924,
+          "p95": 106525.7242,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 2,
+          "point_forecast": 102778.4083,
+          "p05": 93940.3265,
+          "p50": 104323.0482,
+          "p95": 105517.0708,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 3,
+          "point_forecast": 103284.1083,
+          "p05": 93020.6353,
+          "p50": 104711.0111,
+          "p95": 106195.9065,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 4,
+          "point_forecast": 104240.7083,
+          "p05": 94316.5634,
+          "p50": 105747.6856,
+          "p95": 107315.9099,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 5,
+          "point_forecast": 105583.0008,
+          "p05": 95110.0948,
+          "p50": 107404.9585,
+          "p95": 108884.6917,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 6,
+          "point_forecast": 104445.9008,
+          "p05": 93493.0735,
+          "p50": 106101.4486,
+          "p95": 107824.2817,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 7,
+          "point_forecast": 104951.6008,
+          "p05": 93591.4028,
+          "p50": 107016.9389,
+          "p95": 108549.5351,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 8,
+          "point_forecast": 105908.2008,
+          "p05": 94108.0915,
+          "p50": 107700.0424,
+          "p95": 109564.7087,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        }
+      ]
+    },
+    "pnadc_t5436_rendimento_real_br": {
+      "dataset_id": "pnadc_t5436_rendimento_real_br",
+      "series_description": "PNAD Contínua — Rendimento médio real (R$)",
+      "observations_used": 40,
+      "last_observed_period": "3º trimestre 2026",
+      "last_observed_value": 3676.0,
+      "horizon_steps": 8,
+      "backtest_mae": 192.1033,
+      "backtest_rmse": 194.0301,
+      "backtest_mape_pct": 5.3416,
+      "is_observed_data": false,
+      "evidence_type": "empirical_time_series_forecast",
+      "directly_identifies_5x2": false,
+      "forecast_table": [
+        {
+          "step_ahead": 1,
+          "point_forecast": 3541.1917,
+          "p05": 3397.7667,
+          "p50": 3533.85,
+          "p95": 3707.5167,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 2,
+          "point_forecast": 3573.0917,
+          "p05": 3419.2855,
+          "p50": 3565.2186,
+          "p95": 3748.0237,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 3,
+          "point_forecast": 3535.6917,
+          "p05": 3372.162,
+          "p50": 3526.6368,
+          "p95": 3721.8652,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 4,
+          "point_forecast": 3557.2917,
+          "p05": 3384.5851,
+          "p50": 3547.7286,
+          "p95": 3753.7202,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 5,
+          "point_forecast": 3585.6083,
+          "p05": 3402.4945,
+          "p50": 3577.9662,
+          "p95": 3795.9947,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 6,
+          "point_forecast": 3617.5083,
+          "p05": 3392.3439,
+          "p50": 3607.0025,
+          "p95": 3833.3024,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 7,
+          "point_forecast": 3580.1083,
+          "p05": 3345.4923,
+          "p50": 3569.9885,
+          "p95": 3809.3715,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 8,
+          "point_forecast": 3601.7083,
+          "p05": 3396.355,
+          "p50": 3590.3376,
+          "p95": 3835.2678,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        }
+      ]
+    },
+    "pnadc_t6371_horas_habituais_br": {
+      "dataset_id": "pnadc_t6371_horas_habituais_br",
+      "series_description": "PNAD Contínua — Horas habitualmente trabalhadas/semana",
+      "observations_used": 40,
+      "last_observed_period": "3º trimestre 2026",
+      "last_observed_value": 39.0,
+      "horizon_steps": 8,
+      "backtest_mae": 0.0999,
+      "backtest_rmse": 0.1135,
+      "backtest_mape_pct": 0.2554,
+      "is_observed_data": false,
+      "evidence_type": "empirical_time_series_forecast",
+      "directly_identifies_5x2": false,
+      "forecast_table": [
+        {
+          "step_ahead": 1,
+          "point_forecast": 39.2017,
+          "p05": 39.0609,
+          "p50": 39.1785,
+          "p95": 39.3779,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 2,
+          "point_forecast": 39.3017,
+          "p05": 39.1078,
+          "p50": 39.281,
+          "p95": 39.5274,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 3,
+          "point_forecast": 39.1817,
+          "p05": 39.0212,
+          "p50": 39.1552,
+          "p95": 39.3805,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 4,
+          "point_forecast": 39.1417,
+          "p05": 38.924,
+          "p50": 39.1138,
+          "p95": 39.3517,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 5,
+          "point_forecast": 39.2129,
+          "p05": 38.9842,
+          "p50": 39.1836,
+          "p95": 39.4335,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 6,
+          "point_forecast": 39.3129,
+          "p05": 39.0738,
+          "p50": 39.2874,
+          "p95": 39.5436,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 7,
+          "point_forecast": 39.1929,
+          "p05": 38.9437,
+          "p50": 39.1609,
+          "p95": 39.483,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 8,
+          "point_forecast": 39.1529,
+          "p05": 38.9513,
+          "p50": 39.1197,
+          "p95": 39.4026,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        }
+      ]
+    },
+    "ipeadata_desocupacao": {
+      "dataset_id": "ipeadata_desocupacao",
+      "series_description": "Ipeadata — Taxa de desocupação (%)",
+      "observations_used": 176,
+      "last_observed_period": "2026-10-01",
+      "last_observed_value": 5.1,
+      "horizon_steps": 8,
+      "backtest_mae": 3.9933,
+      "backtest_rmse": 3.9963,
+      "backtest_mape_pct": 73.0459,
+      "is_observed_data": false,
+      "evidence_type": "empirical_time_series_forecast",
+      "directly_identifies_5x2": false,
+      "forecast_table": [
+        {
+          "step_ahead": 1,
+          "point_forecast": 8.5338,
+          "p05": 5.0972,
+          "p50": 7.6409,
+          "p95": 13.4611,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 2,
+          "point_forecast": 8.4338,
+          "p05": 4.7548,
+          "p50": 7.5106,
+          "p95": 13.6484,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 3,
+          "point_forecast": 8.7695,
+          "p05": 4.8493,
+          "p50": 7.7697,
+          "p95": 14.3796,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 4,
+          "point_forecast": 9.141,
+          "p05": 5.0008,
+          "p50": 8.0657,
+          "p95": 15.0743,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 5,
+          "point_forecast": 9.3018,
+          "p05": 4.9519,
+          "p50": 8.1723,
+          "p95": 15.4487,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 6,
+          "point_forecast": 9.1484,
+          "p05": 4.6195,
+          "p50": 8.2853,
+          "p95": 15.6667,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 7,
+          "point_forecast": 8.9618,
+          "p05": 4.2422,
+          "p50": 7.8688,
+          "p95": 15.7441,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        },
+        {
+          "step_ahead": 8,
+          "point_forecast": 8.8018,
+          "p05": 3.8897,
+          "p50": 7.8131,
+          "p95": 16.046,
+          "is_observed_data": false,
+          "evidence_type": "empirical_time_series_forecast"
+        }
+      ]
+    }
+  }
+}

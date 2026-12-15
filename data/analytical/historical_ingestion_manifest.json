@@ -1,0 +1,97 @@
+{
+  "generated_at_utc": "2026-12-15T13:17:28.580541+00:00",
+  "recommended_window": {
+    "window_id": "win_2016_2026_focus_2023_2026",
+    "label": "Série histórica completa disponível (com recorte analítico 2016–2026 e foco conjuntural 2023–2026)",
+    "start_period": "2016-01",
+    "end_period": "2026-12",
+    "rationale": "Cobre a consolidação da PNAD Contínua e reformas trabalhistas recentes (2016–2026), o período pós-choque pandêmico e a janela contemporânea de debate sobre escalas/jornadas (2023–2026), preservando toda a série histórica bruta disponível nas APIs para auditoria.",
+    "epistemic_role": "Contexto macroeconômico e de mercado de trabalho observado (is_observed_data=True). Não identifica diretamente a escala 5x2 vs 6x1."
+  },
+  "official_catalog_count": 5,
+  "any_official_source_identifies_5x2_directly": false,
+  "series_results": [
+    {
+      "dataset_id": "pnadc_t4093_ocupados_br",
+      "connector_type": "sidra",
+      "description": "PNAD Contínua Trimestral — Pessoas ocupadas (Tabela 4093, var 4090)",
+      "is_observed_data": true,
+      "directly_identifies_5x2": false,
+      "status": "ingested",
+      "rows": 40,
+      "audit_passed": true,
+      "duplicate_key_rows": 0,
+      "sha256": "7c2b89475233b6b9348ff4d02c0e77e15f5c24b20231c824eb3f4821d95c16f7"
+    },
+    {
+      "dataset_id": "pnadc_t5436_rendimento_real_br",
+      "connector_type": "sidra",
+      "description": "PNAD Contínua Trimestral — Rendimento médio real habitualmente recebido (Tabela 5436, var 5932)",
+      "is_observed_data": true,
+      "directly_identifies_5x2": false,
+      "status": "ingested",
+      "rows": 40,
+      "audit_passed": true,
+      "duplicate_key_rows": 0,
+      "sha256": "32e0b5f026c314653c1cef76bd13a2a01e39275aa3c88d2b414da801c989bf82"
+    },
+    {
+      "dataset_id": "pnadc_t6371_horas_habituais_br",
+      "connector_type": "sidra",
+      "description": "PNAD Contínua Trimestral — Média de horas habitualmente trabalhadas por semana (Tabela 6371, var 8186)",
+      "is_observed_data": true,
+      "directly_identifies_5x2": false,
+      "status": "ingested",
+      "rows": 40,
+      "audit_passed": true,
+      "duplicate_key_rows": 0,
+      "sha256": "97d5def85ed476dfce6831382c0266a71da7f6e818246890c172f238e68bb882"
+    },
+    {
+      "dataset_id": "ipeadata_desocupacao",
+      "connector_type": "ipeadata",
+      "description": "Ipeadata — Taxa de desocupação (PNAD Contínua)",
+      "is_observed_data": true,
+      "directly_identifies_5x2": false,
+      "status": "ingested",
+      "rows": 176,
+      "audit_passed": true,
+      "duplicate_key_rows": 0,
+      "sha256": "03e6c3830b49ff49e7dad86cd0e5e11753b2507cbfeebc4b7b9fdca443a0077d"
+    }
+  ],
+  "files": {
+    "pnadc_t4093_ocupados_br": {
+      "csv_path": "/content/observatorio_5x2/data/clean/pnadc_t4093_ocupados_br.csv",
+      "lineage_json": "/content/observatorio_5x2/data/metadata/pnadc_t4093_ocupados_br_clean_lineage.json",
+      "sha256": "7c2b89475233b6b9348ff4d02c0e77e15f5c24b20231c824eb3f4821d95c16f7",
+      "rows": 40,
+      "audit_passed": true,
+      "is_observed_data": true
+    },
+    "pnadc_t5436_rendimento_real_br": {
+      "csv_path": "/content/observatorio_5x2/data/clean/pnadc_t5436_rendimento_real_br.csv",
+      "lineage_json": "/content/observatorio_5x2/data/metadata/pnadc_t5436_rendimento_real_br_clean_lineage.json",
+      "sha256": "32e0b5f026c314653c1cef76bd13a2a01e39275aa3c88d2b414da801c989bf82",
+      "rows": 40,
+      "audit_passed": true,
+      "is_observed_data": true
+    },
+    "pnadc_t6371_horas_habituais_br": {
+      "csv_path": "/content/observatorio_5x2/data/clean/pnadc_t6371_horas_habituais_br.csv",
+      "lineage_json": "/content/observatorio_5x2/data/metadata/pnadc_t6371_horas_habituais_br_clean_lineage.json",
+      "sha256": "97d5def85ed476dfce6831382c0266a71da7f6e818246890c172f238e68bb882",
+      "rows": 40,
+      "audit_passed": true,
+      "is_observed_data": true
+    },
+    "ipeadata_desocupacao": {
+      "csv_path": "/content/observatorio_5x2/data/clean/ipeadata_desocupacao.csv",
+      "lineage_json": "/content/observatorio_5x2/data/metadata/ipeadata_desocupacao_clean_lineage.json",
+      "sha256": "03e6c3830b49ff49e7dad86cd0e5e11753b2507cbfeebc4b7b9fdca443a0077d",
+      "rows": 176,
+      "audit_passed": true,
+      "is_observed_data": true
+    }
+  }
+}

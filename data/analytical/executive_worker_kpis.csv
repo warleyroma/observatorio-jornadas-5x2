@@ -1,0 +1,6 @@
+indicator_id,name,category,value,unit,evidence_type,is_observed_data,caveat
+W01,Jornada diária média,worker,7.2,horas/dia,simulation,False,Resultado simulado/projetado; não substitui medição longitudinal observada.
+W02,Deslocamento diário médio,worker,1.5,horas/dia,simulation,False,Resultado simulado/projetado; não substitui medição longitudinal observada.
+W03,Sono médio em dias úteis,worker,6.32,horas/noite,simulation,False,Resultado simulado/projetado; não substitui medição longitudinal observada.
+W04,Tempo livre líquido em dias úteis,worker,3.2,horas/dia,simulation,False,Resultado simulado/projetado; não substitui medição longitudinal observada.
+W05,Índice de bem-estar percebido,worker,6.37,0-10,simulation,False,Resultado simulado/projetado; não substitui medição longitudinal observada.

@@ -1,0 +1,12 @@
+{
+  "dataset_id": "pnadc_t5436_rendimento_real_br",
+  "layer": "clean",
+  "source_system": "SIDRA (5436)",
+  "extraction_timestamp_utc": "2026-12-15T13:17:26.905184+00:00",
+  "record_count": 40,
+  "is_observed_data": true,
+  "notes": "PNAD Contínua Trimestral — Rendimento médio real habitualmente recebido (Tabela 5436, var 5932) | Janela de referência: Série histórica completa disponível (com recorte analítico 2016–2026 e foco conjuntural 2023–2026) | Identifica escala 5x2 diretamente: False",
+  "schema_version": "1.0.0",
+  "saved_path": "/content/observatorio_5x2/data/clean/pnadc_t5436_rendimento_real_br.csv",
+  "recorded_at_utc": "2026-12-15T13:17:26.907221+00:00"
+}
