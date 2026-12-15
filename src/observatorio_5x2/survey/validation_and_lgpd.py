@@ -3,13 +3,45 @@ import hmac
 from dataclasses import dataclass
 
 
+# Aviso epistemológico (LGPD):
+# Pseudonimização NÃO é anonimização. A LGPD trata pseudonimização como uma
+# medida de segurança sobre dados pessoais que continuam identificáveis
+# indiretamente (o dado pseudonimizado ainda permite reidentificação com o
+# segredo/informação adicional). HMAC-SHA256 é um código de autenticação de
+# mensagem, não uma função de anonimização: com o segredo institucional é
+# possível reidentificar, e sem ele o ataque de dicionário/força bruta sobre
+# identificadores de baixo entropia (ex.: CPF, e-mail corporativo) é viável.
+# Portanto, dados pseudonimizados por HMAC devem continuar sendo tratados como
+# dados pessoais, sujeitos aos direitos dos titulares e à base legal adequada.
+PSEUDONIMIZACAO_NAO_E_ANONIMIZACAO = (
+    "Pseudonimização != anonimização: o identificador HMAC-SHA256 é reversível "
+    "com o segredo institucional e não elimina o risco de reidentificação."
+)
+
+
 @dataclass
 class LGPDAnonymizer:
-    """Pseudonimização determinística via HMAC-SHA256 com segredo institucional segregado."""
+    """
+    Pseudonimização determinística via HMAC-SHA256 com segredo institucional
+    segregado.
+
+    Atenção: este mecanismo pseudonimiza (rotula de forma estável e reversível
+    com o segredo), não anonimiza. Não garante anonimização nem impossibilita
+    a reidentificação. Não deve ser apresentado como proteção suficiente para
+    divulgação pública de dados.
+    """
 
     secret_salt: bytes
 
     def pseudonymize_respondent(self, raw_identifier: str) -> str:
+        """
+        Retorna um pseudônimo determinístico para o identificador bruto do
+        respondente (ex.: e-mail, matrícula, CPF).
+
+        O mesmo identificador produz sempre o mesmo pseudônimo; o segredo é
+        necessário para reidentificar. Não armazene o segredo junto aos dados
+        pseudonimizados.
+        """
         cleaned = raw_identifier.strip().lower().encode("utf-8")
         digest = hmac.new(self.secret_salt, cleaned, hashlib.sha256).hexdigest()
         return f"RESP_{digest[:24]}"

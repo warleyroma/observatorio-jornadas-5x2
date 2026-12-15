@@ -145,6 +145,51 @@ class HistoricalIngestionOrchestrator:
             return df
         raise ValueError(f"Tipo de conector não suportado: {spec.connector_type}")
 
+    @staticmethod
+    def _assess_source_status(
+        df: pd.DataFrame,
+        audit: dict,
+        spec: SeriesIngestSpec,
+        window: ResearchWindowSpec,
+    ) -> tuple[str, str]:
+        """Avalia status de cobertura por fonte/ano/mês/região.
+
+        Retorna (status, nota) onde status ∈ {
+        success, partial, empty, outdated, not_validated, unavailable, error}.
+        """
+        if len(df) == 0:
+            return "empty", "Sem linhas retornadas pela fonte."
+        if not audit.get("passed", False):
+            return "not_validated", "Falha na auditoria de qualidade dos dados."
+
+        # Coluna de período por conector.
+        period_col = (
+            "period_code" if spec.connector_type == "sidra" else "reference_date"
+        )
+        if period_col not in df.columns:
+            return "success", f"{len(df)} linha(s) sem coluna de período para avaliar cobertura."
+
+        periods = pd.to_datetime(df[period_col], format="mixed", errors="coerce").dropna()
+        if len(periods) == 0:
+            return "partial", "Períodos retornados não puderam ser parseados."
+
+        latest = periods.max()
+        window_end = pd.to_datetime(window.end_period)
+        # Dados considerados defasados quando o último período está bem antes
+        # do fim da janela recomendada (mais de um trimestre).
+        if latest < window_end - pd.Timedelta(days=90):
+            status = "outdated"
+        elif len(periods) < 2:
+            status = "partial"
+        else:
+            status = "success"
+        note = (
+            f"{len(periods)} período distinto(s); último "
+            f"{latest.date() if hasattr(latest, 'date') else latest}; "
+            f"janela até {window.end_period}."
+        )
+        return status, note
+
     def ingest_series_list(
         self,
         specs: list[SeriesIngestSpec] = DEFAULT_SERIES_SPECS,
@@ -174,6 +219,7 @@ class HistoricalIngestionOrchestrator:
                     else ["series_code", "reference_date", "territory_code"]
                 )
                 audit = DataQualityAuditor.audit_dataframe(df, key_columns=key_cols)
+                status, coverage_note = self._assess_source_status(df, audit, spec, window)
                 out_csv = self.clean_dir / f"{spec.dataset_id}.csv"
                 lineage = LineageMetadata(
                     dataset_id=spec.dataset_id,
@@ -184,7 +230,8 @@ class HistoricalIngestionOrchestrator:
                     is_observed_data=spec.is_observed_data,
                     notes=(
                         f"{spec.description} | Janela de referência: {window.label} | "
-                        f"Identifica escala 5x2 diretamente: {spec.directly_identifies_5x2}"
+                        f"Identifica escala 5x2 diretamente: {spec.directly_identifies_5x2} | "
+                        f"{coverage_note}"
                     ),
                 )
                 DataQualityAuditor.save_with_lineage(df, out_csv, self.metadata_dir, lineage)
@@ -199,11 +246,12 @@ class HistoricalIngestionOrchestrator:
                 }
                 entry.update(
                     {
-                        "status": "ingested",
+                        "status": status,
                         "rows": int(len(df)),
                         "audit_passed": bool(audit["passed"]),
                         "duplicate_key_rows": int(audit["duplicate_key_rows"]),
                         "sha256": sha,
+                        "coverage_note": coverage_note,
                     }
                 )
             except Exception as exc:

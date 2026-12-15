@@ -8,6 +8,72 @@ from observatorio_5x2.validation.quality import DataQualityAuditor
 from observatorio_5x2.validation.schemas import LineageMetadata
 from observatorio_5x2.survey.validation_and_lgpd import validate_respondent_time_budget
 
+REGIME_CLASSIFICATIONS: tuple[str, ...] = ("6x1", "5x2", "5x1", "12x36", "variable", "unknown", "other")
+
+
+def classify_schedule_regime(
+    workdays_per_week: int | None = None,
+    rest_days_per_week: int | None = None,
+    declared_regime: str | None = None,
+) -> dict:
+    """
+    Classifica o regime de jornada de um trabalhador/estabelecimento.
+
+    A classificação tem base DECLARADA: se `declared_regime` for informado e
+    for um regime válido (6x1, 5x2, 5x1, 12x36, variable, unknown, other), ele
+    é usado diretamente. Nunca se infere "5x2" a partir de "não é 6x1": sem uma
+    declaração explícita, apenas o padrão estrutural 6x1 (6 dias trabalhados +
+    1 dia de descanso) é reconhecido; qualquer outra combinação sem declaração
+    fica como "unknown".
+
+    Retorna dicionário com regime_classification, workdays_per_week,
+    rest_days_per_week, declared_basis ("declared"/"structural"/"none") e
+    is_explicit_declaration.
+    """
+    if declared_regime is not None:
+        if declared_regime not in REGIME_CLASSIFICATIONS:
+            raise ValueError(
+                f"declared_regime inválido: {declared_regime!r}. Use um de {REGIME_CLASSIFICATIONS}"
+            )
+        regime = declared_regime
+        basis = "declared"
+        is_explicit = True
+    else:
+        is_explicit = False
+        if workdays_per_week == 6 and rest_days_per_week == 1:
+            # 6 dias trabalhados + 1 dia de descanso é estruturalmente 6x1.
+            regime = "6x1"
+            basis = "structural"
+        else:
+            # Não se infere 5x2 a partir de "não é 6x1".
+            regime = "unknown"
+            basis = "none"
+
+    if workdays_per_week is not None and rest_days_per_week is not None:
+        if not (0 <= workdays_per_week <= 7) or not (0 <= rest_days_per_week <= 7):
+            raise ValueError("workdays_per_week e rest_days_per_week devem estar entre 0 e 7.")
+        if workdays_per_week + rest_days_per_week != 7:
+            raise ValueError(
+                "workdays_per_week + rest_days_per_week deve ser 7 "
+                f"({workdays_per_week} + {rest_days_per_week} = {workdays_per_week + rest_days_per_week})."
+            )
+
+    notes = [
+        f"Classificação com base em {basis}.",
+        "Não se classifica automaticamente como 5x2 por não ser 6x1.",
+    ]
+    if not is_explicit and regime != "6x1":
+        notes.append("Sem declaração explícita de regime; resultado é 'unknown', não um palpite.")
+
+    return {
+        "regime_classification": regime,
+        "workdays_per_week": workdays_per_week,
+        "rest_days_per_week": rest_days_per_week,
+        "declared_basis": basis,
+        "is_explicit_declaration": is_explicit,
+        "notes": notes,
+    }
+
 
 class LocalEmpiricalDataPipeline:
     """

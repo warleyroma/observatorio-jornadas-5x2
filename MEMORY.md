@@ -1,0 +1,1 @@
+- [Contexto do projeto e estado inicial da auditoria](memory/project-context.md) — repositório local é a cópia de trabalho (v6); 18 testes passando; ambiente Python 3.12 com streamlit/pandas/numpy/scipy; trabalho apenas local, sem operações no GitHub; entrega final será `observatorio_5x2_final.zip`.

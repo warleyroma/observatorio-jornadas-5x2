@@ -1,6 +1,7 @@
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import json
+from typing import Literal
 import numpy as np
 import pandas as pd
 from observatorio_5x2.config.settings import CLEAN_DIR, ANALYTICAL_DIR
@@ -14,13 +15,19 @@ class HistoricalSeriesForecastResult:
     last_observed_period: str
     last_observed_value: float
     horizon_steps: int
+    detected_period_season: int
+    frequency_note: str
     backtest_mae: float
     backtest_rmse: float
-    backtest_mape_pct: float
+    backtest_mape_pct: float | None
+    backtest_mape_meaningful: bool
+    backtest_smape_pct: float
+    backtest_mase: float | None
     is_observed_data: bool
     evidence_type: str
     directly_identifies_5x2: bool
     forecast_table: list[dict]
+    limitations: str
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -30,15 +37,24 @@ class HistoricalTimeSeriesForecaster:
     """
     Motor preditivo empírico para séries históricas oficiais ingeridas (IBGE SIDRA / Ipeadata).
     Executa validação temporal out-of-sample (backtest rolling) e gera projeções com intervalos
-    de incerteza (P05-P95) via bootstrap dos resíduos, mantendo separação epistêmica estrita:
+    de incerteza (P05-P95) via bootstrap de resíduos em blocos (block-bootstrap-ish), mantendo
+    separação epistêmica estrita:
+
     - Os dados históricos de entrada são observados (is_observed_data=True);
     - As projeções geradas são estimativas estatísticas futuras (is_observed_data=False);
+    - Não é um modelo causal: não identifica efeitos de escala 5x2 vs 6x1;
     - Nenhuma série oficial identifica diretamente a escala 5x2 vs 6x1.
+
+    A sazonalidade é detectada a partir dos dados (trimestral=4, mensal=12, anual=1) quando
+    `period_season` não é informado; caso contrário, o valor informado é usado.
     """
 
     def __init__(self, seed: int = 42):
         self.seed = seed
 
+    # ------------------------------------------------------------------ #
+    # Preparação da série e detecção de frequência
+    # ------------------------------------------------------------------ #
     @staticmethod
     def _prepare_series(df: pd.DataFrame) -> pd.DataFrame:
         work = df.copy()
@@ -58,12 +74,51 @@ class HistoricalTimeSeriesForecaster:
         return work
 
     @staticmethod
-    def _fit_trend_seasonal_ols(y: np.ndarray, period_season: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    def _detect_period_season(work: pd.DataFrame) -> tuple[int, str]:
+        """
+        Infere a sazonalidade da série a partir dos períodos observados.
+
+        Retorna (period_season, frequency_note):
+        - period_season: 4 (trimestral), 12 (mensal) ou 1 (anual);
+        - frequency_note: descrição da detecção ou da suposição de fallback.
+
+        A detecção usa o espaçamento mediano entre períodos quando essas datas
+        são parseáveis (coluna reference_date, ou period_code no formato YYYYMM).
+        Quando não é possível inferir com confiança, assume 4 (trimestral) e
+        registra a suposição na nota.
+        """
+        dates: list[pd.Timestamp] = []
+        if "reference_date" in work.columns:
+            parsed = pd.to_datetime(work["reference_date"], errors="coerce")
+            dates = [d for d in parsed if pd.notna(d)]
+        if not dates and "period_code" in work.columns:
+            parsed = pd.to_datetime(work["period_code"], format="%Y%m", errors="coerce")
+            dates = [d for d in parsed if pd.notna(d)]
+
+        if len(dates) >= 2:
+            diffs = np.diff(np.array([d.value for d in dates], dtype="datetime64[ns]").astype("float64"))
+            # datetime64[ns].value é nanossegundos; converte para dias.
+            diff_days = np.median(diffs) / (1e9 * 3600 * 24)
+            if diff_days <= 45:
+                return 12, f"Frequência detectada: mensal (espaçamento mediano ~{diff_days:.0f} dias) -> sazonalidade 12."
+            if diff_days <= 150:
+                return 4, f"Frequência detectada: trimestral (espaçamento mediano ~{diff_days:.0f} dias) -> sazonalidade 4."
+            return 1, f"Frequência detectada: anual (espaçamento mediano ~{diff_days:.0f} dias) -> sazonalidade 1."
+
+        return 4, (
+            "Não foi possível inferir a frequência a partir dos períodos; "
+            "assumindo sazonalidade trimestral (4). Informe period_season explicitamente se souber a frequência."
+        )
+
+    # ------------------------------------------------------------------ #
+    # Modelo de tendência + sazonalidade (OLS)
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _fit_trend_seasonal_ols(y: np.ndarray, period_season: int) -> tuple[np.ndarray, np.ndarray]:
         n = len(y)
         t = np.arange(n, dtype=float)
-        # Tendência linear + dummies sazonais (trimestral=4 ou mensal=12)
         cols = [np.ones(n), t]
-        for s in range(1, period_season):
+        for s in range(1, max(1, period_season)):
             cols.append((np.arange(n) % period_season == s).astype(float))
         X = np.column_stack(cols)
         beta, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
@@ -72,56 +127,106 @@ class HistoricalTimeSeriesForecaster:
         return beta, residuals
 
     @staticmethod
-    def _predict_steps(beta: np.ndarray, start_idx: int, steps: int, period_season: int = 4) -> np.ndarray:
+    def _predict_steps(beta: np.ndarray, start_idx: int, steps: int, period_season: int) -> np.ndarray:
         t_fut = np.arange(start_idx, start_idx + steps, dtype=float)
         cols = [np.ones(steps), t_fut]
-        for s in range(1, period_season):
+        for s in range(1, max(1, period_season)):
             cols.append((np.arange(start_idx, start_idx + steps) % period_season == s).astype(float))
         X_fut = np.column_stack(cols)
         return X_fut @ beta
 
+    # ------------------------------------------------------------------ #
+    # Métricas de acurácia do backtest
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _smape(actual: np.ndarray, pred: np.ndarray) -> float:
+        denom = (np.abs(actual) + np.abs(pred)) / 2.0
+        mask = denom > 0
+        if not mask.any():
+            return 0.0
+        return float(100.0 * np.mean(np.abs(actual[mask] - pred[mask]) / denom[mask]))
+
+    @staticmethod
+    def _mase_denominator(y: np.ndarray, period_season: int, backtest_idx: list[int]) -> float | None:
+        if period_season <= 1 or len(y) <= period_season:
+            return None
+        naive_errs = []
+        for idx in backtest_idx:
+            if idx - period_season >= 0:
+                naive_errs.append(abs(float(y[idx]) - float(y[idx - period_season])))
+        if not naive_errs:
+            return None
+        denom = float(np.mean(naive_errs))
+        return denom if denom > 0 else None
+
+    # ------------------------------------------------------------------ #
+    # Previsão
+    # ------------------------------------------------------------------ #
     def forecast_dataframe(
         self,
         df: pd.DataFrame,
         dataset_id: str,
         series_description: str = "",
         horizon_steps: int = 8,
-        period_season: int = 4,
+        period_season: int | None = None,
         n_bootstrap: int = 1000,
     ) -> HistoricalSeriesForecastResult:
         work = self._prepare_series(df)
         y = work["value"].to_numpy(dtype=float)
         n = len(y)
 
-        # Validação temporal rolling 1-passo-à-frente nos últimos min(8, n//3) pontos
+        # Detecção de frequência (sazonalidade) quando não informada explicitamente.
+        if period_season is None:
+            period_season, frequency_note = self._detect_period_season(work)
+        else:
+            period_season = int(period_season)
+            frequency_note = f"Sazonalidade informada explicitamente: {period_season}."
+
+        # Validação temporal rolling 1-passo-à-frente nos últimos min(8, n//3) pontos.
         n_bt = min(8, max(3, n // 3))
+        backtest_idx = list(range(n - n_bt, n))
         bt_errors = []
         bt_pct_errors = []
-        for split_idx in range(n - n_bt, n):
+        bt_naive_errs = []
+        for split_idx in backtest_idx:
             beta_bt, _ = self._fit_trend_seasonal_ols(y[:split_idx], period_season=period_season)
             pred_1 = float(self._predict_steps(beta_bt, split_idx, 1, period_season=period_season)[0])
             actual_1 = float(y[split_idx])
             err = actual_1 - pred_1
             bt_errors.append(err)
+            naive_err = abs(actual_1 - float(y[split_idx - period_season])) if split_idx - period_season >= 0 else None
+            if naive_err is not None:
+                bt_naive_errs.append(naive_err)
             if abs(actual_1) > 1e-9:
                 bt_pct_errors.append(abs(err / actual_1) * 100.0)
 
         bt_arr = np.array(bt_errors, dtype=float)
         mae = float(np.mean(np.abs(bt_arr)))
         rmse = float(np.sqrt(np.mean(bt_arr ** 2)))
-        mape = float(np.mean(bt_pct_errors)) if bt_pct_errors else 0.0
+        mape_meaningful = bool(bt_pct_errors) and float(np.mean(np.abs(y[backtest_idx]))) > 1e-6
+        mape = float(np.mean(bt_pct_errors)) if mape_meaningful else None
+        smape = self._smape(y[backtest_idx], y[backtest_idx] - bt_arr)
+        mase_denom = self._mase_denominator(y, period_season, backtest_idx)
+        mase = (mae / mase_denom) if (mase_denom is not None and mase_denom > 0) else None
 
-        # Ajuste final com toda a série observada + bootstrap de resíduos com crescimento de incerteza no horizonte
+        # Ajuste final com toda a série observada.
         beta_full, residuals = self._fit_trend_seasonal_ols(y, period_season=period_season)
         point_preds = self._predict_steps(beta_full, n, horizon_steps, period_season=period_season)
 
+        # Bootstrap de resíduos em blocos (moving-block-ish): cada réplica pede um
+        # bloco contíguo de resíduos, preservando a autocorrelação local dentro do caminho.
         rng = np.random.default_rng(self.seed)
         res_pool = residuals if len(residuals) >= 4 else bt_arr
+        block_length = max(2, int(round(np.sqrt(len(res_pool)))))
+        n_blocks = max(1, len(res_pool) - block_length + 1)
+        block_starts = rng.integers(0, n_blocks, size=(n_bootstrap,))
         sim_paths = np.zeros((n_bootstrap, horizon_steps), dtype=float)
-        for h in range(horizon_steps):
-            scale_h = np.sqrt(1.0 + 0.15 * h)
-            sampled_noise = rng.choice(res_pool, size=n_bootstrap, replace=True) * scale_h
-            sim_paths[:, h] = point_preds[h] + sampled_noise
+        for b in range(n_bootstrap):
+            start = int(block_starts[b])
+            for h in range(horizon_steps):
+                scale_h = np.sqrt(1.0 + 0.15 * h)
+                noise = float(res_pool[(start + h) % len(res_pool)]) * scale_h
+                sim_paths[b, h] = point_preds[h] + noise
 
         forecast_rows = []
         for h in range(horizon_steps):
@@ -137,6 +242,15 @@ class HistoricalTimeSeriesForecaster:
                 }
             )
 
+        limitations = (
+            "Projeção estatística extrapolativa (não causal): não identifica efeitos de escala 5x2 vs 6x1. "
+            "Modelo de tendência linear + sazonalidade fixa por OLS; bootstrap em blocos curtos aproxima "
+            "a autocorrelação dos resíduos, mas pressupõe resíduos estacionários e não captura mudanças de "
+            "regime nem choques externos. Intervalos de incerteza são aproximados (block-bootstrap-ish). "
+            "MAPE é reportado apenas quando significativo (média dos observados distante de zero). "
+            f"{frequency_note}"
+        )
+
         return HistoricalSeriesForecastResult(
             dataset_id=dataset_id,
             series_description=series_description or dataset_id,
@@ -144,13 +258,19 @@ class HistoricalTimeSeriesForecaster:
             last_observed_period=str(work["period_label_clean"].iloc[-1]),
             last_observed_value=round(float(y[-1]), 4),
             horizon_steps=int(horizon_steps),
+            detected_period_season=int(period_season),
+            frequency_note=frequency_note,
             backtest_mae=round(mae, 4),
             backtest_rmse=round(rmse, 4),
-            backtest_mape_pct=round(mape, 4),
+            backtest_mape_pct=round(mape, 4) if mape is not None else None,
+            backtest_mape_meaningful=mape_meaningful,
+            backtest_smape_pct=round(smape, 4),
+            backtest_mase=round(mase, 4) if mase is not None else None,
             is_observed_data=False,
             evidence_type="empirical_time_series_forecast",
             directly_identifies_5x2=False,
             forecast_table=forecast_rows,
+            limitations=limitations,
         )
 
     def run_on_ingested_clean_dir(
@@ -164,15 +284,15 @@ class HistoricalTimeSeriesForecaster:
         output_dir.mkdir(parents=True, exist_ok=True)
 
         series_meta = {
-            "pnadc_t4093_ocupados_br": ("PNAD Contínua — Pessoas ocupadas (mil pessoas)", 4),
-            "pnadc_t5436_rendimento_real_br": ("PNAD Contínua — Rendimento médio real (R$)", 4),
-            "pnadc_t6371_horas_habituais_br": ("PNAD Contínua — Horas habitualmente trabalhadas/semana", 4),
-            "ipeadata_desocupacao": ("Ipeadata — Taxa de desocupação (%)", 12),
+            "pnadc_t4093_ocupados_br": "PNAD Contínua — Pessoas ocupadas (mil pessoas)",
+            "pnadc_t5436_rendimento_real_br": "PNAD Contínua — Rendimento médio real (R$)",
+            "pnadc_t6371_horas_habituais_br": "PNAD Contínua — Horas habitualmente trabalhadas/semana",
+            "ipeadata_desocupacao": "Ipeadata — Taxa de desocupação (%)",
         }
 
         summaries = {}
         all_rows = []
-        for ds_id, (desc, season_p) in series_meta.items():
+        for ds_id, desc in series_meta.items():
             csv_path = clean_dir / f"{ds_id}.csv"
             if not csv_path.exists():
                 continue
@@ -182,7 +302,7 @@ class HistoricalTimeSeriesForecaster:
                 dataset_id=ds_id,
                 series_description=desc,
                 horizon_steps=horizon_steps,
-                period_season=season_p,
+                # period_season=None -> detecção automática de frequência.
             )
             summaries[ds_id] = res.to_dict()
             for r in res.forecast_table:

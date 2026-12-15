@@ -1,5 +1,7 @@
 import json
+import time
 from urllib.request import urlopen, Request
+from urllib.error import URLError, HTTPError
 from datetime import datetime, timezone
 import pandas as pd
 from observatorio_5x2.config.settings import CLEAN_DIR, METADATA_DIR
@@ -8,18 +10,59 @@ from observatorio_5x2.validation.quality import DataQualityAuditor
 
 
 class IpeadataConnector:
-    """Conector oficial para a API OData v4 do Ipeadata (IPEA)."""
+    """Conector oficial para a API OData v4 do Ipeadata (IPEA).
 
-    BASE_URL = "http://www.ipeadata.gov.br/api/odata4"
+    Usa exclusivamente HTTPS. Possui retry com backoff em falhas transitórias de
+    rede e mantém um log de falhas (`last_failure`) para auditoria, sem mascarar
+    erros permanentes.
+    """
+
+    BASE_URL = "https://www.ipeadata.gov.br/api/odata4"
+
+    def __init__(self, max_retries: int = 3, backoff_seconds: float = 1.0):
+        self.max_retries = int(max_retries)
+        self.backoff_seconds = float(backoff_seconds)
+        self.last_failure: dict | None = None  # log da última falha de rede/série
+
+    def _get_json(self, url: str, timeout: float = 30.0) -> dict:
+        last_exc: Exception | None = None
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                req = Request(url, headers={"User-Agent": "Observatorio5x2/0.2"})
+                with urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (URLError, HTTPError, OSError) as exc:
+                last_exc = exc
+                self.last_failure = {
+                    "url": url,
+                    "attempt": attempt,
+                    "max_retries": self.max_retries,
+                    "error": type(exc).__name__,
+                    "message": str(exc),
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    "recoverable": isinstance(exc, (URLError, OSError)),
+                }
+                if attempt < self.max_retries:
+                    time.sleep(self.backoff_seconds * attempt)
+        # Esgotou as tentativas: registra e propaga o erro (não silencia).
+        self.last_failure["fatal"] = True
+        raise RuntimeError(
+            f"Falha ao acessar Ipeadata após {self.max_retries} tentativa(s): {last_exc}"
+        ) from last_exc
 
     def fetch_series(self, series_code: str, timeout: float = 30.0) -> pd.DataFrame:
         url = f"{self.BASE_URL}/ValoresSerie(SERCODIGO='{series_code}')"
-        req = Request(url, headers={"User-Agent": "Observatorio5x2/0.2"})
-        with urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        payload = self._get_json(url, timeout=timeout)
 
         values = payload.get("value", [])
         if not values:
+            self.last_failure = {
+                "url": url,
+                "error": "EmptySeries",
+                "message": f"Série Ipeadata '{series_code}' retornou vazio.",
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "fatal": False,
+            }
             raise ValueError(f"Série Ipeadata '{series_code}' retornou vazia.")
 
         rows = [

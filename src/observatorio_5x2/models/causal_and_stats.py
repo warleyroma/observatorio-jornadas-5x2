@@ -235,3 +235,311 @@ class CausalAndStatisticalEngine:
                 }
             )
         return pd.DataFrame(rows)
+
+    @staticmethod
+    def mann_whitney_u(group_a: pd.Series, group_b: pd.Series, label_a: str = "A", label_b: str = "B", alpha: float = 0.05) -> dict:
+        """
+        Teste de Mann-Whitney U (Wilcoxon rank-sum): compara se duas amostras independentes
+        são extraídas da mesma distribuição (hipótese nula de estocástica igualdade).
+        É não paramétrico e NÃO é um estimador causal por si só.
+        """
+        a = pd.to_numeric(group_a, errors="coerce").dropna().to_numpy(dtype=float)
+        b = pd.to_numeric(group_b, errors="coerce").dropna().to_numpy(dtype=float)
+        if len(a) < 2 or len(b) < 2:
+            raise ValueError("Cada grupo deve conter ao menos 2 observações válidas para o teste de Mann-Whitney U.")
+
+        u_stat, p_val = stats.mannwhitneyu(a, b, alternative="two-sided")
+        n_a, n_b = int(len(a)), int(len(b))
+        # Correlação biserial-postos: +1 quando todo A > B, -1 quando todo A < B, 0 sem diferença.
+        # scipy.stats.mannwhitneyu retorna U_x = #pares (a_i > b_j) + 0.5*empates.
+        rank_biserial = (2.0 * float(u_stat)) / (n_a * n_b) - 1.0
+
+        return {
+            "method": "Mann-Whitney U test (Wilcoxon rank-sum)",
+            f"median_{label_a}": float(np.median(a)),
+            f"median_{label_b}": float(np.median(b)),
+            "u_statistic": float(u_stat),
+            "p_value": float(p_val),
+            "rank_biserial_correlation": float(rank_biserial),
+            "n_A": n_a,
+            "n_B": n_b,
+            "alpha": float(alpha),
+            "significant_at_alpha": bool(p_val < alpha),
+            "evidence_status": "descriptive_comparison",
+            "limitations": [
+                "Compara distribuições/estocástica, não diferença de médias.",
+                "Não é um estimador causal; pressupõe amostras independentes e não trata confundidores.",
+            ],
+        }
+
+    @staticmethod
+    def ols_hc3_robust(y, X, feature_names: list[str] | None = None, alpha: float = 0.05) -> dict:
+        """
+        Regressão linear por Mínimos Quadrados Ordinários com erros-padrão robustos HC3
+        (heteroscedasticidade-consistente de tipo 3). Corrige heterocedasticidade de forma
+        assintótica; não corrige endogeneidade nem variáveis omitidas.
+        """
+        y = np.asarray(y, dtype=float)
+        X = np.asarray(X, dtype=float)
+        n, k = X.shape
+        if n < k + 1:
+            raise ValueError("Observações insuficientes para o número de regressores.")
+        if feature_names is None:
+            feature_names = [f"x{j}" for j in range(k)]
+
+        beta, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
+        residuals = y - X @ beta
+
+        # Alavancagem h_i (diagonal da matriz do chapéu H = X (X'X)^-1 X')
+        xtx_inv = np.linalg.pinv(X.T @ X)
+        hat = X @ xtx_inv @ X.T
+        h = np.clip(np.diag(hat), 0.0, 1.0 - 1e-9)
+
+        # HC3: V = (X'X)^-1 [ sum e_i^2 / (1-h_i)^2 * x_i x_i' ] (X'X)^-1
+        meat = np.zeros((k, k))
+        for i in range(n):
+            xi = X[i:i + 1, :]
+            ei = float(residuals[i])
+            weight = (ei ** 2) / ((1.0 - h[i]) ** 2)
+            meat += weight * (xi.T @ xi)
+        vcov = xtx_inv @ meat @ xtx_inv
+        se = np.sqrt(np.maximum(np.diag(vcov), 0.0))
+
+        dof = max(n - k, 1)
+        results = []
+        for j in range(k):
+            t_stat = float(beta[j] / se[j]) if se[j] > 0 else 0.0
+            p_val = float(2 * (1 - stats.t.cdf(abs(t_stat), df=dof)))
+            results.append({
+                "feature": feature_names[j],
+                "coef": float(beta[j]),
+                "se_hc3": float(se[j]),
+                "t_stat": t_stat,
+                "p_value": p_val,
+                "ci95_low": float(beta[j] - 1.96 * se[j]),
+                "ci95_high": float(beta[j] + 1.96 * se[j]),
+            })
+
+        return {
+            "method": "OLS com erros-padrão robustos HC3 (heteroscedasticidade-consistente)",
+            "n_obs": int(n),
+            "n_params": int(k),
+            "dof_residual": int(dof),
+            "coefficients": results,
+            "evidence_status": "associational_estimate",
+            "limitations": [
+                "HC3 corrige heterocedasticidade de forma assintótica, não endogeneidade nem variáveis omitidas.",
+                "Pequenas amostras podem ter inferência instável mesmo com HC3.",
+            ],
+        }
+
+    @staticmethod
+    def multiple_comparisons_correction(p_values: list[float], alpha: float = 0.05, methods: tuple[str, ...] = ("bonferroni", "holm")) -> dict:
+        """
+        Correção de múltiplas comparações (controle da taxa de erro familiar - FWER).
+        Suporta Bonferroni e Holm (step-down, mais potente). Retorna p-valor ajustado
+        e hipótese rejeitada para cada teste original (mesma ordem de entrada).
+        """
+        p_vals = np.asarray([float(p) for p in p_values], dtype=float)
+        m = int(len(p_vals))
+        if m == 0:
+            return {"n_hypotheses": 0, "alpha": float(alpha), "methods": {}}
+
+        out: dict = {"n_hypotheses": m, "alpha": float(alpha), "methods": {}}
+        order = np.argsort(p_vals)
+        sorted_p = p_vals[order]
+
+        if "bonferroni" in methods:
+            p_adj_bonf = np.minimum(p_vals * m, 1.0)
+            rejected_bonf = p_vals < (alpha / m)
+            out["methods"]["bonferroni"] = {
+                "adjusted_p_values": [float(x) for x in p_adj_bonf],
+                "rejected": [bool(x) for x in rejected_bonf],
+                "threshold": float(alpha / m),
+            }
+
+        if "holm" in methods:
+            # Holm step-down: ajuste monotônico crescente nos p-ordenados.
+            adj_sorted = np.zeros(m)
+            running_max = 0.0
+            for i in range(m):
+                running_max = max(running_max, (m - i) * sorted_p[i])
+                adj_sorted[i] = min(running_max, 1.0)
+            p_adj_holm = np.empty(m)
+            p_adj_holm[order] = adj_sorted
+
+            # Rejeição step-down: rejeita até o primeiro não-rejeitado.
+            rejected_holm = np.zeros(m, dtype=bool)
+            for i in range(m):
+                if sorted_p[i] < alpha / (m - i):
+                    rejected_holm[order[i]] = True
+                else:
+                    break
+
+            out["methods"]["holm"] = {
+                "adjusted_p_values": [float(x) for x in p_adj_holm],
+                "rejected": [bool(x) for x in rejected_holm],
+                "thresholds": [float(alpha / (m - i)) for i in range(m)],
+            }
+
+        return out
+
+    @staticmethod
+    def event_study(
+        df: pd.DataFrame,
+        outcome_col: str,
+        unit_col: str,
+        time_col: str,
+        event_col: str,
+        pre_periods: int = 4,
+        post_periods: int = 8,
+        reference_period: int = -1,
+    ) -> dict:
+        """
+        Event study de efeitos dinâmicos (leads/lags) com efeitos fixos de unidade e
+        erros-padrão robustos HC3.
+
+        Para cada unidade tratada, define o tempo do evento (primeiro período com event_col==1)
+        e constrói o período relativo (tempo - tempo_evento). Estima:
+            outcome = efeitos fixos unidade + dummies de período relativo (excluindo o de referência).
+        Os coeficientes das dummies de período relativo são os efeitos estimados:
+        leads (k < 0) devem ser ~0 sob tendências paralelas; lags (k > 0) capturam o efeito pós-tratamento.
+        """
+        needed = [outcome_col, unit_col, time_col, event_col]
+        for c in needed:
+            if c not in df.columns:
+                raise ValueError(f"Coluna ausente: {c}")
+
+        work = df[needed].copy()
+        work["_y"] = pd.to_numeric(work[outcome_col], errors="coerce")
+        work["_t"] = pd.to_numeric(work[time_col], errors="coerce")
+        work["_event"] = pd.to_numeric(work[event_col], errors="coerce").fillna(0).astype(int)
+        work = work.dropna(subset=["_y", "_t"])
+
+        # Tempo do evento por unidade tratada (primeiro período com evento == 1)
+        event_times: dict = {}
+        for unit, sub in work.groupby(unit_col):
+            treated = sub[sub["_event"] == 1]
+            if len(treated) > 0:
+                event_times[unit] = float(treated["_t"].min())
+
+        treated_units = list(event_times.keys())
+        if len(treated_units) == 0:
+            raise ValueError("Nenhuma unidade tratada encontrada (event_col == 1) para o event study.")
+
+        pieces = []
+        for unit in treated_units:
+            et = event_times[unit]
+            sub = work[work[unit_col] == unit].copy()
+            sub["_rel"] = np.round(sub["_t"] - et).astype(int)
+            sub = sub[(sub["_rel"] >= -pre_periods) & (sub["_rel"] <= post_periods)]
+            pieces.append(sub[[unit_col, "_t", "_rel", "_y", "_event"]])
+
+        est_data = pd.concat(pieces, ignore_index=True)
+
+        # Dummies de período relativo (omitindo o período de referência)
+        rel_periods = sorted(est_data["_rel"].unique())
+        dummy_cols = []
+        for k in rel_periods:
+            if k == reference_period:
+                continue
+            colname = f"rel_{int(k)}"
+            est_data[colname] = (est_data["_rel"] == k).astype(float)
+            dummy_cols.append(colname)
+
+        # Efeitos fixos de unidade (drop_first)
+        unit_dummies = pd.get_dummies(est_data[unit_col], prefix="unit", drop_first=True)
+        est_data = pd.concat([est_data.reset_index(drop=True), unit_dummies.reset_index(drop=True)], axis=1)
+        unit_dummy_cols = [c for c in est_data.columns if c.startswith("unit_")]
+
+        X_cols = dummy_cols + unit_dummy_cols
+        X = est_data[X_cols].to_numpy(dtype=float)
+        y = est_data["_y"].to_numpy(dtype=float)
+
+        beta, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
+        residuals = y - X @ beta
+        n, k = X.shape
+        dof = max(n - k, 1)
+
+        # Erros-padrão robustos HC3
+        xtx_inv = np.linalg.pinv(X.T @ X)
+        hat = X @ xtx_inv @ X.T
+        h = np.clip(np.diag(hat), 0.0, 1.0 - 1e-9)
+        meat = np.zeros((k, k))
+        for i in range(n):
+            xi = X[i:i + 1, :]
+            ei = float(residuals[i])
+            weight = (ei ** 2) / ((1.0 - h[i]) ** 2)
+            meat += weight * (xi.T @ xi)
+        vcov = xtx_inv @ meat @ xtx_inv
+        se = np.sqrt(np.maximum(np.diag(vcov), 0.0))
+
+        effects = {}
+        for j, colname in enumerate(dummy_cols):
+            k_val = int(colname.split("_", 1)[1])
+            coef = float(beta[j])
+            se_j = float(se[j])
+            t_stat = coef / se_j if se_j > 0 else 0.0
+            p_val = float(2 * (1 - stats.t.cdf(abs(t_stat), df=dof)))
+            effects[k_val] = {
+                "relative_period": k_val,
+                "period_type": "lead" if k_val < 0 else "lag",
+                "effect": coef,
+                "se_hc3": se_j,
+                "t_stat": t_stat,
+                "p_value": p_val,
+                "ci95_low": float(coef - 1.96 * se_j),
+                "ci95_high": float(coef + 1.96 * se_j),
+                "n_obs_period": int((est_data["_rel"] == k_val).sum()),
+            }
+
+        return {
+            "method": "Event Study (efeitos dinâmicos leads/lags) com efeitos fixos de unidade e HC3 robusto",
+            "n_treated_units": int(len(treated_units)),
+            "n_observations": int(n),
+            "pre_periods": int(pre_periods),
+            "post_periods": int(post_periods),
+            "reference_period": int(reference_period),
+            "effects_by_period": effects,
+            "parallel_trends_note": "Leads (períodos pré-tratamento) próximos de zero são compatíveis com tendências paralelas; leads significativos sugerem violação da pressuposição.",
+            "evidence_status": "exploratory_estimate",
+            "limitations": [
+                "Implementação simplificada com efeitos fixos de unidade; não inclui efeitos fixos de tempo nem controles nunca-tratados de forma completa.",
+                "Não é prova causal: pressupõe tendências paralelas e ausência de efeitos de antecipação relevantes.",
+                "HC3 corrige heterocedasticidade, não endogeneidade.",
+            ],
+        }
+
+
+@dataclass
+class TargetTrialProtocol:
+    """
+    Protocolo de emulação de ensaio clínico-alvo (target trial).
+
+    Documenta, de forma explícita e prévia, os elementos do desenho que uma
+    análise observacional pretende emular. Separar o protocolo da estimativa
+    evita p-hacking e deixa transparente que o resultado é uma associação
+    ajustada, não evidência causal de um ensaio randomizado.
+    """
+
+    eligibility_criteria: list[str]
+    treatment_strategies: list[str]
+    time_zero_definition: str
+    follow_up_period: str
+    outcomes: list[str]
+    analysis_plan: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def summary(self) -> str:
+        lines = [
+            "Protocolo de Emulação de Ensaio-Alvo (Target Trial)",
+            f"Critérios de elegibilidade: {'; '.join(self.eligibility_criteria)}",
+            f"Estratégias de tratamento: {'; '.join(self.treatment_strategies)}",
+            f"Definição do tempo zero: {self.time_zero_definition}",
+            f"Período de acompanhamento: {self.follow_up_period}",
+            f"Desfechos: {'; '.join(self.outcomes)}",
+            f"Plano de análise: {self.analysis_plan}",
+        ]
+        return "\n".join(lines)

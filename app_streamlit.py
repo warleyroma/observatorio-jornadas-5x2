@@ -16,7 +16,7 @@ from observatorio_5x2.ingestion.historical_pipeline import (
     DEFAULT_SERIES_SPECS,
 )
 from observatorio_5x2.models.historical_forecaster import HistoricalTimeSeriesForecaster
-from observatorio_5x2.simulation.scenario_simulator import ScenarioConfig, WorkScheduleScenarioSimulator
+from observatorio_5x2.simulation.scenario_simulator import ScenarioConfig, WorkScheduleScenarioSimulator, REGIMES
 from observatorio_5x2.indicators.kpis import ObservatoryIndicatorBuilder
 from observatorio_5x2.api.service import ObservatoryService
 from observatorio_5x2.survey.sampling import StratifiedSurveySampler
@@ -32,16 +32,24 @@ st.caption(
     "Projeções e simulações de cenário são explicitamente marcadas como não observadas (is_observed_data=False)."
 )
 
+# --------------------------------------------------------------------------- #
+# Sidebar: parâmetros do simulador
+# --------------------------------------------------------------------------- #
 with st.sidebar:
     st.header("Parâmetros do Simulador")
-    regime = st.selectbox("Regime de escala", ["5x2", "6x1"], index=0)
+    regime = st.selectbox(
+        "Regime de escala (classificação explícita — nunca inferida)",
+        list(REGIMES),
+        index=list(REGIMES).index("5x2") if "5x2" in REGIMES else 0,
+        help="Informe o regime declarado pelo trabalhador. O sistema não infere 5x2 a partir de outros campos.",
+    )
     weekly_hours = st.slider("Carga horária semanal contratual (h)", 30.0, 48.0, 40.0, 1.0)
     baseline_hours = st.number_input("Jornada semanal de referência (h)", 30.0, 48.0, 44.0, 1.0)
     consecutive_off = st.checkbox("Folgas consecutivas (ex.: sáb/dom)", value=True)
     autonomy = st.checkbox("Autonomia/negociação de escolha da escala", value=True)
     commute_h = st.slider("Deslocamento diário total (h)", 0.0, 5.0, 1.5, 0.25)
     sector = st.selectbox(
-        "Setor econômico",
+        "Setor econômico (contexto descritivo, sem multiplicador oculto)",
         [
             "Comércio varejista",
             "Supermercados e atacado",
@@ -53,7 +61,7 @@ with st.sidebar:
             "Alimentação e restaurantes",
         ],
     )
-    firm_size = st.selectbox("Porte do estabelecimento", ["MEI/Micro", "Pequena", "Média", "Grande"], index=2)
+    firm_size = st.selectbox("Porte do estabelecimento (contexto descritivo)", ["MEI/Micro", "Pequena", "Média", "Grande"], index=2)
     continuous_op = st.checkbox("Operação contínua (7 dias/semana)", value=False)
     horizon = st.selectbox(
         "Horizonte de projeção",
@@ -67,16 +75,21 @@ with st.sidebar:
     )
     n_sims = st.slider("Simulações Monte Carlo", 500, 5000, 1500, 500)
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
     [
         "1. Dados Históricos & Previsão Empírica",
         "2. Simulador 6x1 vs 5x2",
         "3. Bases Locais (RAIS / Pesquisa)",
         "4. Pesquisa Longitudinal (T0–T12)",
         "5. Catálogo Oficial & Exportação",
+        "6. Metodologia e Limitações",
     ]
 )
 
+
+# --------------------------------------------------------------------------- #
+# Tab 1 — Dados Históricos & Previsão Empírica
+# --------------------------------------------------------------------------- #
 with tab1:
     st.subheader("Séries Históricas Oficiais (IBGE SIDRA & Ipeadata) e Previsão Temporal")
     st.info(f"**Janela científica:** {RECOMMENDED_WINDOW.label} — {RECOMMENDED_WINDOW.rationale}")
@@ -84,150 +97,299 @@ with tab1:
     col_btn1, col_btn2 = st.columns(2)
     with col_btn1:
         if st.button("Executar / Atualizar Ingestão Oficial (SIDRA + Ipeadata)"):
-            with st.spinner("Coletando séries oficiais e auditando linhagem..."):
-                orch = HistoricalIngestionOrchestrator()
-                man = orch.ingest_series_list(DEFAULT_SERIES_SPECS, RECOMMENDED_WINDOW)
+            try:
+                with st.spinner("Coletando séries oficiais e auditando linhagem..."):
+                    orch = HistoricalIngestionOrchestrator()
+                    man = orch.ingest_series_list(DEFAULT_SERIES_SPECS, RECOMMENDED_WINDOW)
                 st.success("Ingestão concluída e manifesto atualizado!")
                 st.json(man["series_results"])
+            except Exception as exc:  # noqa: BLE001 — user-facing error boundary
+                st.error(f"Falha na ingestão oficial: {exc}")
 
     with col_btn2:
         horizon_steps = st.number_input("Passos futuros para previsão das séries", 2, 16, 8, 1)
         if st.button("Rodar Previsão Empírica (com Backtest Rolling)"):
-            forecaster = HistoricalTimeSeriesForecaster(seed=42)
-            fc_out = forecaster.run_on_ingested_clean_dir(horizon_steps=int(horizon_steps))
-            if fc_out["series_forecasted"] == 0:
-                st.warning("Nenhuma série limpa encontrada em data/clean/. Rode primeiro a ingestão oficial.")
-            else:
-                st.success(f"Previsão gerada para {fc_out['series_forecasted']} séries observadas.")
+            try:
+                forecaster = HistoricalTimeSeriesForecaster(seed=42)
+                fc_out = forecaster.run_on_ingested_clean_dir(horizon_steps=int(horizon_steps))
+                if fc_out["series_forecasted"] == 0:
+                    st.warning("Nenhuma série limpa encontrada em data/clean/. Rode primeiro a ingestão oficial.")
+                else:
+                    st.success(f"Previsão gerada para {fc_out['series_forecasted']} séries.")
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Falha na previsão empírica: {exc}")
 
     manifest_file = ANALYTICAL_DIR / "historical_ingestion_manifest.json"
     if manifest_file.exists():
-        manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
-        st.markdown("#### Arquivos Ingeridos (`is_observed_data=True`)")
-        files_df = pd.DataFrame.from_dict(manifest_data.get("files", {}), orient="index")
-        if not files_df.empty:
-            st.dataframe(files_df, use_container_width=True)
-            selected_ds = st.selectbox("Visualizar série observada", list(manifest_data["files"].keys()))
-            csv_p = Path(manifest_data["files"][selected_ds]["csv_path"])
-            if csv_p.exists():
-                df_obs = pd.read_csv(csv_p)
-                st.dataframe(df_obs.tail(12), use_container_width=True)
-                if "value" in df_obs.columns:
-                    chart_col = "period_code" if "period_code" in df_obs.columns else "reference_date"
-                    st.line_chart(df_obs.set_index(chart_col)["value"])
+        try:
+            manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            st.markdown("#### Arquivos Ingeridos (`is_observed_data=True`)")
+            files_df = pd.DataFrame.from_dict(manifest_data.get("files", {}), orient="index")
+            if not files_df.empty:
+                st.dataframe(files_df, use_container_width=True)
+                selected_ds = st.selectbox("Visualizar série observada", list(manifest_data["files"].keys()))
+                csv_p = Path(manifest_data["files"][selected_ds]["csv_path"])
+                if csv_p.exists():
+                    df_obs = pd.read_csv(csv_p)
+                    st.dataframe(df_obs.tail(12), use_container_width=True)
+                    if "value" in df_obs.columns:
+                        chart_col = "period_code" if "period_code" in df_obs.columns else "reference_date"
+                        st.line_chart(df_obs.set_index(chart_col)["value"])
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Falha ao ler o manifesto de ingestão: {exc}")
     else:
-        st.warning("Manifesto de ingestão ainda não encontrado. Clique no botão acima ou rode `python3 run_ingestion.py`.")
+        st.warning("Manifesto de ingestão ainda não encontrado. Clique no botão acima.")
 
     fc_json = ANALYTICAL_DIR / "historical_series_forecasts.json"
     if fc_json.exists():
-        fc_data = json.loads(fc_json.read_text(encoding="utf-8"))
-        st.markdown("#### Projeções Empíricas das Séries Históricas (`is_observed_data=False`)")
-        for ds_id, summary in fc_data.get("forecasts", {}).items():
-            with st.expander(
-                f"{summary['series_description']} | Último observado: {summary['last_observed_value']} "
-                f"({summary['last_observed_period']}) | Backtest MAE={summary['backtest_mae']} | MAPE={summary['backtest_mape_pct']}%"
-            ):
-                st.dataframe(pd.DataFrame(summary["forecast_table"]), use_container_width=True)
+        try:
+            fc_data = json.loads(fc_json.read_text(encoding="utf-8"))
+            st.markdown("#### Projeções Empíricas das Séries Históricas (`is_observed_data=False`)")
+            for ds_id, summary in fc_data.get("forecasts", {}).items():
+                with st.expander(
+                    f"{summary['series_description']} | Último observado: {summary['last_observed_value']} "
+                    f"({summary['last_observed_period']}) | Backtest MAE={summary['backtest_mae']} | "
+                    f"MAPE={'N/A' if summary['backtest_mape_pct'] is None else summary['backtest_mape_pct']}%"
+                ):
+                    st.dataframe(pd.DataFrame(summary["forecast_table"]), use_container_width=True)
+                    st.caption(f"Frequência detectada: {summary['detected_period_season']} — {summary['frequency_note']}")
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Falha ao ler as projeções empíricas: {exc}")
 
+
+# --------------------------------------------------------------------------- #
+# Tab 2 — Simulador 6x1 vs 5x2
+# --------------------------------------------------------------------------- #
 with tab2:
     st.subheader("Simulação Comparativa de Cenários (Monte Carlo — Não Observado)")
     sim = WorkScheduleScenarioSimulator(seed=42)
-    custom_cfg = ScenarioConfig(
-        scenario_name=f"Cenário Customizado ({regime} - {weekly_hours:.0f}h)",
-        schedule_regime=regime,
-        weekly_contracted_hours=weekly_hours,
-        consecutive_days_off=consecutive_off,
-        worker_choice_autonomy=autonomy,
-        daily_commute_hours=commute_h,
-        sector=sector,
-        firm_size=firm_size,
-        continuous_operation=continuous_op,
-        horizon=horizon,
-    )
-    ref_6x1 = ScenarioConfig(
-        scenario_name="Referência 6x1 (44h)",
-        schedule_regime="6x1",
-        weekly_contracted_hours=44.0,
-        consecutive_days_off=False,
-        worker_choice_autonomy=False,
-        daily_commute_hours=commute_h,
-        sector=sector,
-        firm_size=firm_size,
-        continuous_operation=continuous_op,
-        horizon=horizon,
-    )
-    ref_5x2_40 = ScenarioConfig(
-        scenario_name="Referência 5x2 (40h, folgas seguidas + escolha)",
-        schedule_regime="5x2",
-        weekly_contracted_hours=40.0,
-        consecutive_days_off=True,
-        worker_choice_autonomy=True,
-        daily_commute_hours=commute_h,
-        sector=sector,
-        firm_size=firm_size,
-        continuous_operation=continuous_op,
-        horizon=horizon,
-    )
+    try:
+        custom_cfg = ScenarioConfig(
+            scenario_name=f"Cenário Customizado ({regime} - {weekly_hours:.0f}h)",
+            schedule_regime=regime,
+            weekly_contracted_hours=weekly_hours,
+            consecutive_days_off=consecutive_off,
+            worker_choice_autonomy=autonomy,
+            daily_commute_hours=commute_h,
+            sector=sector,
+            firm_size=firm_size,
+            continuous_operation=continuous_op,
+            horizon=horizon,
+        )
+        ref_6x1 = ScenarioConfig(
+            scenario_name="Referência 6x1 (44h)",
+            schedule_regime="6x1",
+            weekly_contracted_hours=44.0,
+            consecutive_days_off=False,
+            worker_choice_autonomy=False,
+            daily_commute_hours=commute_h,
+            sector=sector,
+            firm_size=firm_size,
+            continuous_operation=continuous_op,
+            horizon=horizon,
+        )
+        ref_5x2_40 = ScenarioConfig(
+            scenario_name="Referência 5x2 (40h, folgas seguidas + escolha)",
+            schedule_regime="5x2",
+            weekly_contracted_hours=40.0,
+            consecutive_days_off=True,
+            worker_choice_autonomy=True,
+            daily_commute_hours=commute_h,
+            sector=sector,
+            firm_size=firm_size,
+            continuous_operation=continuous_op,
+            horizon=horizon,
+        )
+    except ValueError as exc:
+        st.error(f"Configuração de cenário inválida: {exc}")
+        custom_cfg = ref_6x1 = ref_5x2_40 = None
 
-    single_res = sim.simulate_scenario(custom_cfg, baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Jornada diária média", f"{single_res.daily_work_hours_avg:.2f} h")
-    c2.metric(
-        "Bem-estar projetado (0–10)",
-        f"{single_res.worker_projection['wellbeing_0_10']['mean']:.2f}",
-        f"IC90: {single_res.worker_projection['wellbeing_0_10']['p05']:.2f}–{single_res.worker_projection['wellbeing_0_10']['p95']:.2f}",
-    )
-    c3.metric("Sono projetado (dias úteis)", f"{single_res.worker_projection['sleep_hours_workday']['mean']:.2f} h")
-    c4.metric("Necessidade contratação est.", f"{single_res.firm_projection['hiring_need_pct']['mean']:.1f}%")
+    if custom_cfg is not None:
+        val_errors = custom_cfg.validate()
+        if val_errors:
+            st.error("Cenário customizado com inconsistências: " + "; ".join(val_errors))
 
-    df_comp = sim.compare_scenarios([ref_6x1, custom_cfg, ref_5x2_40], baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
-    st.dataframe(df_comp, use_container_width=True)
+        single_res = sim.simulate_scenario(custom_cfg, baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Jornada diária média", f"{single_res.daily_work_hours_avg:.2f} h")
+        c2.metric(
+            "Bem-estar projetado (0–10)",
+            f"{single_res.worker_projection['wellbeing_0_10']['mean']:.2f}",
+            f"IC90: {single_res.worker_projection['wellbeing_0_10']['p05']:.2f}–{single_res.worker_projection['wellbeing_0_10']['p95']:.2f}",
+        )
+        c3.metric("Sono projetado (dias úteis)", f"{single_res.worker_projection['sleep_hours_workday']['mean']:.2f} h")
+        c4.metric("Necessidade contratação est.", f"{single_res.firm_projection['hiring_need_pct']['mean']:.1f}%")
 
-    kpis = ObservatoryIndicatorBuilder.build_worker_kpis(
-        avg_daily_work_hours=single_res.daily_work_hours_avg,
-        avg_commute_hours=commute_h,
-        avg_sleep_hours=single_res.worker_projection["sleep_hours_workday"]["mean"],
-        avg_free_time_hours=single_res.worker_projection["weekday_free_time_hours"]["mean"],
-        wellbeing_score_0_10=single_res.worker_projection["wellbeing_0_10"]["mean"],
-        is_observed_data=False,
-    )
-    st.markdown("#### Indicadores Consolidados do Trabalhador (`is_observed_data=False`)")
-    st.dataframe(ObservatoryIndicatorBuilder.to_dataframe(kpis), use_container_width=True)
+        df_comp = sim.compare_scenarios([ref_6x1, custom_cfg, ref_5x2_40], baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
+        st.dataframe(df_comp, use_container_width=True)
 
+        kpis = ObservatoryIndicatorBuilder.build_worker_kpis(
+            avg_daily_work_hours=single_res.daily_work_hours_avg,
+            avg_commute_hours=commute_h,
+            avg_sleep_hours=single_res.worker_projection["sleep_hours_workday"]["mean"],
+            avg_free_time_hours=single_res.worker_projection["weekday_free_time_hours"]["mean"],
+            wellbeing_score_0_10=single_res.worker_projection["wellbeing_0_10"]["mean"],
+            is_observed_data=False,
+        )
+        st.markdown("#### Indicadores Consolidados do Trabalhador (`is_observed_data=False`)")
+        kpi_df = ObservatoryIndicatorBuilder.to_dataframe(kpis)
+        st.dataframe(kpi_df, use_container_width=True)
+
+        with st.expander("Detalhe epistêmico dos indicadores (fonte, período, método, natureza, limitações)"):
+            for k in kpis:
+                st.markdown(f"**{k.indicator_id} — {k.name}**")
+                st.write(
+                    f"- Valor: {k.value} {k.unit} | Categoria: {k.category} | "
+                    f"Natureza: {k.nature} | Evidência: {k.evidence_type} | "
+                    f"Observado: {k.is_observed_data}"
+                )
+                st.write(f"- Fonte: {k.source}")
+                st.write(f"- Período: {k.period}")
+                st.write(f"- Metodologia: {k.methodology}")
+                st.write(f"- Limitações: {k.limitations}")
+                st.write(f"- Caveat: {k.caveat}")
+                st.divider()
+
+        with st.expander("Notas metodológicas da simulação"):
+            for note in single_res.methodological_notes:
+                st.write(f"- {note}")
+
+
+# --------------------------------------------------------------------------- #
+# Tab 3 — Bases Locais (RAIS / Pesquisa)
+# --------------------------------------------------------------------------- #
 with tab3:
     st.subheader("Ingestão de Microdados Locais (RAIS) e Dados da Pesquisa")
     st.write(f"Pasta monitorada para arquivos brutos locais: `{RAW_DIR}`")
     if st.button("Processar arquivos RAIS locais (data/raw/rais*.csv ou .txt)"):
-        res_rais = LocalEmpiricalDataPipeline.ingest_rais_directory()
-        st.json(res_rais)
+        try:
+            res_rais = LocalEmpiricalDataPipeline.ingest_rais_directory()
+            st.json(res_rais)
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Falha ao processar arquivos RAIS locais: {exc}")
 
     uploaded_survey = st.file_uploader("Enviar CSV da pesquisa longitudinal (T0–T12)", type=["csv"])
     if uploaded_survey is not None:
-        RAW_DIR.mkdir(parents=True, exist_ok=True)
-        tmp_survey = RAW_DIR / uploaded_survey.name
-        tmp_survey.write_bytes(uploaded_survey.getvalue())
-        res_surv = LocalEmpiricalDataPipeline.validate_and_ingest_survey_csv(tmp_survey)
-        st.success("Base da pesquisa validada (orçamento de 24h) e salva na camada clean!")
-        st.json(res_surv)
+        try:
+            RAW_DIR.mkdir(parents=True, exist_ok=True)
+            tmp_survey = RAW_DIR / uploaded_survey.name
+            tmp_survey.write_bytes(uploaded_survey.getvalue())
 
+            # Validação de schema antes de ingestar: colunas obrigatórias.
+            preview = pd.read_csv(tmp_survey, nrows=5)
+            required = {"respondent_id", "wave", "escala_atual", "horas_semanais"}
+            missing = required - set(preview.columns)
+            if missing:
+                st.error(
+                    "CSV da pesquisa não possui as colunas obrigatórias: "
+                    + ", ".join(sorted(missing))
+                    + ". Colunas encontradas: " + ", ".join(map(str, list(preview.columns)))
+                )
+            else:
+                res_surv = LocalEmpiricalDataPipeline.validate_and_ingest_survey_csv(tmp_survey)
+                st.success("Base da pesquisa validada (orçamento de 24h) e salva na camada clean!")
+                st.json(res_surv)
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Falha ao validar/ingestir CSV da pesquisa: {exc}")
+
+
+# --------------------------------------------------------------------------- #
+# Tab 4 — Pesquisa Longitudinal (T0–T12)
+# --------------------------------------------------------------------------- #
 with tab4:
     st.subheader("Protocolo Longitudinal Original (Ondas T0, T3, T6 e T12)")
-    sample_plan = StratifiedSurveySampler.compute_sample_size()
-    st.json(sample_plan)
+    try:
+        sample_plan = StratifiedSurveySampler.compute_sample_size()
+        st.json(sample_plan)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Falha ao calcular plano amostral: {exc}")
     wave_sel = st.selectbox("Inspecionar questionário por onda", ["T0", "T3", "T6", "T12"])
-    qs = get_questionnaire_by_wave(wave_sel)
-    st.dataframe(
-        pd.DataFrame(
-            [{"id": q.question_id, "bloco": q.block, "pergunta": q.text, "tipo": q.response_type} for q in qs]
-        ),
-        use_container_width=True,
-    )
+    try:
+        qs = get_questionnaire_by_wave(wave_sel)
+        st.dataframe(
+            pd.DataFrame(
+                [{"id": q.question_id, "bloco": q.block, "pergunta": q.text, "tipo": q.response_type} for q in qs]
+            ),
+            use_container_width=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Falha ao carregar questionário da onda {wave_sel}: {exc}")
 
+
+# --------------------------------------------------------------------------- #
+# Tab 5 — Catálogo Oficial & Exportação
+# --------------------------------------------------------------------------- #
 with tab5:
     st.subheader("Catálogo de Fontes Oficiais e Resumo Executivo")
     svc = ObservatoryService(seed=42)
-    st.dataframe(pd.DataFrame(svc.get_catalog_summary()), use_container_width=True)
+    try:
+        st.dataframe(pd.DataFrame(svc.get_catalog_summary()), use_container_width=True)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Falha ao carregar o catálogo de fontes oficiais: {exc}")
     if st.button("Gerar Artefatos Executivos em data/analytical/"):
-        rep = svc.run_executive_report()
-        st.success("Artefatos executivos gerados!")
-        st.json(rep)
+        try:
+            rep = svc.run_executive_report()
+            st.success("Artefatos executivos gerados!")
+            st.json(rep)
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Falha ao gerar artefatos executivos: {exc}")
+
+
+# --------------------------------------------------------------------------- #
+# Tab 6 — Metodologia e Limitações
+# --------------------------------------------------------------------------- #
+with tab6:
+    st.subheader("Metodologia, Classificação Epistêmica e Limitações")
+
+    st.markdown("### 1. Classificação epistêmica de cada dado")
+    st.write(
+        "Todo dado do Observatório carrega uma classificação explícita de natureza, "
+        "para que nunca se confunda observação com simulação ou associação com causalidade:"
+    )
+    st.markdown(
+        "- **observado**: valor medido em pesquisa de campo ou registro administrativo (`is_observed_data=True`).\n"
+        "- **estimado / simulado**: projeção gerada por modelo estatístico ou Monte Carlo (`is_observed_data=False`).\n"
+        "- **associação**: diferença de médias ou regressão que NÃO prova causalidade.\n"
+        "- **causal_estimate**: estimativa sob pressupostos de identificação explícitos (ex.: DiD, IPW), ainda assim limitada."
+    )
+
+    st.markdown("### 2. O que as fontes oficiais NÃO identificam")
+    st.write(
+        "Nenhuma base oficial pública utilizada (PNAD Contínua/IBGE SIDRA, RAIS/CAGED/MTE, "
+        "Ipeadata, DATASUS) coleta a escala de folgas (5x2 vs 6x1) nem horários de entrada/saída. "
+        "Elas fornecem apenas variáveis proxy (horas semanais habituais/efetivas, carga contratual). "
+        "Portanto, nenhum resultado do Observatório identifica diretamente a escala 5x2 vs 6x1."
+    )
+    st.markdown(
+        "Fontes do catálogo: " + ", ".join(s.name for s in OFFICIAL_DATA_CATALOG.values())
+    )
+
+    st.markdown("### 3. Simulação ≠ evidência empírica")
+    st.warning(
+        "Os resultados do simulador de cenários e do motor de previsão são **simulações paramétricas "
+        "(Monte Carlo / OLS com bootstrap)**. Eles não são evidência empírica de efeito da escala 5x2 "
+        "sobre saúde, sono ou bem-estar, e não devem ser citados como tal."
+    )
+
+    st.markdown("### 4. Causalidade")
+    st.write(
+        "O módulo de inferência causal (`causal_and_stats.py`) oferece testes descritivos (t de Welch, "
+        "Mann-Whitney U), DiD, IPW e event study. Todos exigem pressupostos de identificação explicitados "
+        "(tendências paralelas, ignorabilidade condicional, sobreposição) e nenhum deles substitui um "
+        "ensaio clínico randomizado. O `TargetTrialProtocol` documenta o desenho prévio da emulação."
+    )
+
+    st.markdown("### 5. Limitações gerais")
+    st.markdown(
+        "- Séries históricas curtas limitam a precisão de previsão e a detecção de sazonalidade.\n"
+        "- Bootstrap em blocos (block-bootstrap-ish) aproxima a autocorrelação, mas pressupõe resíduos estacionários.\n"
+        "- MAPE é reportado apenas quando significativo (média dos observados distante de zero).\n"
+        "- Erros-padrão HC3 corrigem heterocedasticidade, não endogeneidade nem variáveis omitidas.\n"
+        "- Setor e porte são contexto descritivo: não há multiplicador oculto por esses critérios.\n"
+        "- Pseudonimização (HMAC-SHA256) não é anonimização e é reversível com o segredo."
+    )
+
+    st.markdown("### 6. Regimes de escala suportados")
+    st.write("Classificações explícitas aceitas (nunca inferidas automaticamente):")
+    for r in REGIMES:
+        st.write(f"- **{r}**")
