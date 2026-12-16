@@ -14,6 +14,14 @@ class MethodExecutionReport:
     limitations: list[str]
     evidence_status: str  # "descriptive_association", "causal_estimate", "exploratory_estimate"
     estimates: dict[str, float]
+    # --- Campos de validade científica estendida ---
+    pre_period_count: int | None = None
+    post_period_count: int | None = None
+    parallel_trends_test: dict | None = None
+    balance_diagnostics: dict | None = None
+    bootstrap_se: dict | None = None
+    trimmed_observations: int = 0
+    support_common_ok: bool | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -34,8 +42,19 @@ class CausalAndStatisticalEngine:
 
         t_stat, p_val = stats.ttest_ind(a, b, equal_var=False)
         mean_diff = float(np.mean(a) - np.mean(b))
-        pooled_sd = np.sqrt(0.5 * (np.var(a, ddof=1) + np.var(b, ddof=1)))
-        cohens_d = float(mean_diff / pooled_sd) if pooled_sd > 0 else 0.0
+        var_a = float(np.var(a, ddof=1))
+        var_b = float(np.var(b, ddof=1))
+        n_a, n_b = len(a), len(b)
+
+        # Desvio padrão pooled (variâncias assumidas iguais) — mantido para referência.
+        pooled_sd = np.sqrt(0.5 * (var_a + var_b))
+        cohens_d_pooled = float(mean_diff / pooled_sd) if pooled_sd > 0 else 0.0
+
+        # Cohen's d ajustado para variâncias desiguais: delta de Glass usando o
+        # desvio padrão do grupo de referência (label_b = controle) como denominador.
+        # É o denominador coerente com o pressuposto de variâncias desiguais do Welch.
+        control_sd = np.sqrt(var_b) if var_b > 0 else 0.0
+        cohens_d_glass = float(mean_diff / control_sd) if control_sd > 0 else 0.0
 
         return {
             "method": "Welch two-sample t-test",
@@ -44,11 +63,18 @@ class CausalAndStatisticalEngine:
             "mean_diff_A_minus_B": mean_diff,
             "t_statistic": float(t_stat),
             "p_value": float(p_val),
-            "cohens_d": cohens_d,
-            "n_A": int(len(a)),
-            "n_B": int(len(b)),
+            "cohens_d": cohens_d_glass,
+            "cohens_d_pooled": cohens_d_pooled,
+            "cohens_d_note": "d de Cohen calculado com desvio padrão do grupo controle (Glass's delta), coerente com variâncias desiguais do Welch.",
+            "n_A": int(n_a),
+            "n_B": int(n_b),
             "evidence_status": "descriptive_comparison",
         }
+
+    @staticmethod
+    def _t_critical_95(dof: int) -> float:
+        """Quantil de 97,5% da distribuição t de Student para intervalos de confiança."""
+        return float(stats.t.ppf(0.975, df=max(dof, 1)))
 
     @staticmethod
     def difference_in_differences(
@@ -56,10 +82,19 @@ class CausalAndStatisticalEngine:
         outcome_col: str,
         treated_col: str,
         post_col: str,
+        has_multiple_pre_periods: bool = False,
     ) -> MethodExecutionReport:
         """
         Estima o efeito médio do tratamento sobre os tratados (ATT) em desenho 2x2
         (Treated x Post) via mínimos quadrados ordinários (OLS).
+
+        Parameters
+        ----------
+        has_multiple_pre_periods : bool
+            Indica se o desenho possui múltiplos períodos pré-intervenção,
+            permitindo teste de tendências paralelas. Com um único pré e um único
+            pós, o status permanece como exploratory_estimate mesmo com suporte
+            mínimo nas células.
         """
         needed = [outcome_col, treated_col, post_col]
         for col in needed:
@@ -88,6 +123,11 @@ class CausalAndStatisticalEngine:
         t_att = float(att / se_att) if se_att > 0 else 0.0
         p_att = float(2 * (1 - stats.t.cdf(abs(t_att), df=dof)))
 
+        # Critério de IC com distribuição t de Student (não 1,96 da normal).
+        t_crit = CausalAndStatisticalEngine._t_critical_95(dof)
+        ci95_low = float(att - t_crit * se_att)
+        ci95_high = float(att + t_crit * se_att)
+
         # Verificação básica de suporte nas 4 células (D in {0,1}, T in {0,1})
         cell_counts = {
             "control_pre": int(np.sum((d == 0) & (t == 0))),
@@ -96,6 +136,27 @@ class CausalAndStatisticalEngine:
             "treated_post": int(np.sum((d == 1) & (t == 1))),
         }
         has_full_support = all(cnt >= 5 for cnt in cell_counts.values())
+
+        # Teste de tendências paralelas só é possível com múltiplos períodos pré.
+        parallel_trends_test = None
+        if has_multiple_pre_periods:
+            parallel_trends_test = {
+                "testable": False,
+                "note": "Múltiplos períodos pré declarados, mas o modelo 2x2 agrega todos em um único pré; teste de tendências não executado neste desenho.",
+            }
+        else:
+            parallel_trends_test = {
+                "testable": False,
+                "note": "Não testável com um único período pré e um único pós. Suporte de células (n >= 5) não valida paralelismo de tendências.",
+            }
+
+        # O status causal exige múltiplos períodos pré (ou encaminhamento a event_study).
+        # Com um único pré/pós, mesmo com suporte mínimo, classificamos como exploratory.
+        evidence_status = (
+            "causal_estimate"
+            if (has_full_support and has_multiple_pre_periods)
+            else "exploratory_estimate"
+        )
 
         return MethodExecutionReport(
             method_name="Difference-in-Differences (2x2 OLS)",
@@ -110,21 +171,60 @@ class CausalAndStatisticalEngine:
                 "has_minimum_cell_support_n_ge_5": has_full_support,
                 "cell_counts": str(cell_counts),
                 "residual_df": int(dof),
+                "has_multiple_pre_periods": bool(has_multiple_pre_periods),
+                "parallel_trends_testable": bool(parallel_trends_test["testable"]),
             },
             limitations=[
                 "Não testa diretamente tendências paralelas sem múltiplos períodos pré-intervenção.",
                 "Sujeito a viés se houver choques específicos do grupo tratado no período pós.",
+                "Intervalos de confiança usam quantil t-Student com dof = n - k.",
             ],
-            evidence_status="causal_estimate" if has_full_support else "exploratory_estimate",
+            evidence_status=evidence_status,
+            pre_period_count=1,
+            post_period_count=1,
+            parallel_trends_test=parallel_trends_test,
             estimates={
                 "att_estimate": att,
                 "std_error": se_att,
                 "t_stat": t_att,
                 "p_value": p_att,
-                "ci95_low": float(att - 1.96 * se_att),
-                "ci95_high": float(att + 1.96 * se_att),
+                "ci95_low": ci95_low,
+                "ci95_high": ci95_high,
+                "t_critical_95": t_crit,
             },
         )
+
+    @staticmethod
+    def _std_diff(
+        treated_vals: np.ndarray,
+        control_vals: np.ndarray,
+        treated_weights: np.ndarray | None = None,
+        control_weights: np.ndarray | None = None,
+    ) -> float:
+        """Diferença média padronizada (std diff) entre tratados e controles."""
+        if treated_weights is None:
+            treated_weights = np.ones_like(treated_vals)
+        if control_weights is None:
+            control_weights = np.ones_like(control_vals)
+
+        treated_weights = np.asarray(treated_weights, dtype=float)
+        control_weights = np.asarray(control_weights, dtype=float)
+
+        tw_sum = treated_weights.sum()
+        cw_sum = control_weights.sum()
+        if tw_sum <= 0 or cw_sum <= 0:
+            return float("nan")
+
+        mean_t = float(np.sum(treated_weights * treated_vals) / tw_sum)
+        mean_c = float(np.sum(control_weights * control_vals) / cw_sum)
+
+        # Variância ponderada pooled
+        var_t = float(np.sum(treated_weights * (treated_vals - mean_t) ** 2) / tw_sum)
+        var_c = float(np.sum(control_weights * (control_vals - mean_c) ** 2) / cw_sum)
+        pooled_sd = np.sqrt(0.5 * (var_t + var_c))
+        if pooled_sd == 0:
+            return 0.0
+        return float((mean_t - mean_c) / pooled_sd)
 
     @staticmethod
     def propensity_score_ipw_ate(
@@ -133,10 +233,19 @@ class CausalAndStatisticalEngine:
         treatment_col: str,
         covariate_cols: list[str],
         clip_bounds: tuple[float, float] = (0.05, 0.95),
+        n_bootstrap: int = 0,
+        seed: int = 42,
     ) -> MethodExecutionReport:
         """
         Estima o Efeito Médio do Tratamento (ATE) via ponderação pelo inverso
         do escore de propensão (IPW) usando regressão logística ajustada por gradiente.
+
+        Parameters
+        ----------
+        n_bootstrap : int
+            Número de réplicas bootstrap para erro-padrão do ATE (0 = não calcular).
+        seed : int
+            Semente para reprodução do bootstrap.
         """
         cols = [outcome_col, treatment_col] + list(covariate_cols)
         for c in cols:
@@ -147,6 +256,7 @@ class CausalAndStatisticalEngine:
         y = work[outcome_col].to_numpy(dtype=float)
         t = work[treatment_col].to_numpy(dtype=float)
         X_cov = work[covariate_cols].to_numpy(dtype=float)
+        n = len(y)
 
         # Padronização das covariáveis para estabilidade numérica
         mu = np.mean(X_cov, axis=0)
@@ -156,6 +266,7 @@ class CausalAndStatisticalEngine:
 
         # Ajuste logístico via Newton-Raphson / IRLS
         w_coef = np.zeros(X_std.shape[1], dtype=float)
+        converged = False
         for _ in range(25):
             logits = np.clip(X_std @ w_coef, -20.0, 20.0)
             p = 1.0 / (1.0 + np.exp(-logits))
@@ -165,19 +276,84 @@ class CausalAndStatisticalEngine:
             step = np.linalg.solve(H, grad)
             w_coef += step
             if np.max(np.abs(step)) < 1e-7:
+                converged = True
                 break
 
         ps = 1.0 / (1.0 + np.exp(-np.clip(X_std @ w_coef, -20.0, 20.0)))
+
+        # Diagnóstico de suporte comum e clipping
+        ps_min_raw = float(np.min(ps))
+        ps_max_raw = float(np.max(ps))
+        support_common_ok = bool(ps_min_raw > clip_bounds[0] and ps_max_raw < clip_bounds[1])
+
         ps_clipped = np.clip(ps, clip_bounds[0], clip_bounds[1])
+        trimmed_observations = int(
+            np.sum((ps < clip_bounds[0]) | (ps > clip_bounds[1]))
+        )
 
-        overlap_ok = bool(np.min(ps) > 0.02 and np.max(ps) < 0.98)
-
-        # Estimador IPW normalizado de Hájek para ATE
+        # Diagnóstico de balanço: std diff pré e pós-ponderação por covariável
+        balance_pre: dict[str, float] = {}
+        balance_post: dict[str, float] = {}
         w1 = t / ps_clipped
         w0 = (1.0 - t) / (1.0 - ps_clipped)
+        for j, cov in enumerate(covariate_cols):
+            cov_vals = X_cov[:, j]
+            treated_mask = t == 1
+            control_mask = t == 0
+            balance_pre[cov] = CausalAndStatisticalEngine._std_diff(
+                cov_vals[treated_mask], cov_vals[control_mask]
+            )
+            balance_post[cov] = CausalAndStatisticalEngine._std_diff(
+                cov_vals[treated_mask],
+                cov_vals[control_mask],
+                treated_weights=w1[treated_mask],
+                control_weights=w0[control_mask],
+            )
+
+        # Estimador IPW normalizado de Hájek para ATE
         mu1 = float(np.sum(w1 * y) / np.sum(w1))
         mu0 = float(np.sum(w0 * y) / np.sum(w0))
         ate = float(mu1 - mu0)
+
+        # Erro-padrão por bootstrap (re-estima PS e ATE em cada réplica)
+        bootstrap_se = None
+        if n_bootstrap and n_bootstrap > 0:
+            rng = np.random.default_rng(seed)
+            ate_reps = np.zeros(n_bootstrap, dtype=float)
+            for b in range(n_bootstrap):
+                idx = rng.integers(0, n, size=n)
+                y_b = y[idx]
+                t_b = t[idx]
+                X_b = X_std[idx]
+                # Re-estimar PS na amostra bootstrap
+                w_b = np.zeros(X_b.shape[1], dtype=float)
+                for _ in range(25):
+                    logits_b = np.clip(X_b @ w_b, -20.0, 20.0)
+                    p_b = 1.0 / (1.0 + np.exp(-logits_b))
+                    grad_b = X_b.T @ (t_b - p_b) - 1e-3 * w_b
+                    W_b = np.maximum(p_b * (1.0 - p_b), 1e-6)
+                    H_b = (X_b.T * W_b) @ X_b + 1e-3 * np.eye(X_b.shape[1])
+                    step_b = np.linalg.solve(H_b, grad_b)
+                    w_b += step_b
+                    if np.max(np.abs(step_b)) < 1e-7:
+                        break
+                ps_b = 1.0 / (1.0 + np.exp(-np.clip(X_b @ w_b, -20.0, 20.0)))
+                ps_clip_b = np.clip(ps_b, clip_bounds[0], clip_bounds[1])
+                w1_b = t_b / ps_clip_b
+                w0_b = (1.0 - t_b) / (1.0 - ps_clip_b)
+                mu1_b = float(np.sum(w1_b * y_b) / np.sum(w1_b))
+                mu0_b = float(np.sum(w0_b * y_b) / np.sum(w0_b))
+                ate_reps[b] = mu1_b - mu0_b
+            bootstrap_se = {
+                "se": float(np.std(ate_reps, ddof=1)) if n_bootstrap > 1 else 0.0,
+                "n_replications": int(n_bootstrap),
+                "ate_bootstrap_mean": float(np.mean(ate_reps)),
+                "ate_bootstrap_std": float(np.std(ate_reps, ddof=1)) if n_bootstrap > 1 else 0.0,
+                "ci95_bootstrap_low": float(np.percentile(ate_reps, 2.5)),
+                "ci95_bootstrap_high": float(np.percentile(ate_reps, 97.5)),
+            }
+
+        overlap_ok = bool(np.min(ps) > 0.02 and np.max(ps) < 0.98)
 
         return MethodExecutionReport(
             method_name="Propensity Score Weighting (IPW / Hájek ATE)",
@@ -190,20 +366,35 @@ class CausalAndStatisticalEngine:
             ],
             assumptions_checked={
                 "overlap_within_0_02_to_0_98": overlap_ok,
-                "ps_min_raw": float(np.min(ps)),
-                "ps_max_raw": float(np.max(ps)),
+                "support_common_within_clip_bounds": support_common_ok,
+                "ps_min_raw": ps_min_raw,
+                "ps_max_raw": ps_max_raw,
                 "clip_bounds": str(clip_bounds),
+                "logistic_converged": bool(converged),
+                "trimmed_observations": trimmed_observations,
             },
             limitations=[
                 "Não corrige confundimento não observado (ex.: motivação individual ou políticas internas não medidas).",
                 "Pesos extremos podem aumentar variância em amostras pequenas.",
+                "Std diff pós-ponderação avalia balanço apenas nas covariáveis modeladas.",
             ],
-            evidence_status="causal_estimate" if overlap_ok else "exploratory_estimate",
+            evidence_status="causal_estimate" if (overlap_ok and support_common_ok) else "exploratory_estimate",
             estimates={
                 "ate_ipw": ate,
                 "weighted_mean_treated": mu1,
                 "weighted_mean_control": mu0,
+                "std_diff_pre_mean": float(np.mean(list(balance_pre.values()))) if balance_pre else 0.0,
+                "std_diff_post_mean": float(np.mean(list(balance_post.values()))) if balance_post else 0.0,
             },
+            balance_diagnostics={
+                "std_diff_pre": balance_pre,
+                "std_diff_post": balance_post,
+                "max_std_diff_pre": float(max(abs(v) for v in balance_pre.values())) if balance_pre else 0.0,
+                "max_std_diff_post": float(max(abs(v) for v in balance_post.values())) if balance_post else 0.0,
+            },
+            bootstrap_se=bootstrap_se,
+            trimmed_observations=trimmed_observations,
+            support_common_ok=support_common_ok,
         )
 
     @staticmethod
@@ -251,7 +442,6 @@ class CausalAndStatisticalEngine:
         u_stat, p_val = stats.mannwhitneyu(a, b, alternative="two-sided")
         n_a, n_b = int(len(a)), int(len(b))
         # Correlação biserial-postos: +1 quando todo A > B, -1 quando todo A < B, 0 sem diferença.
-        # scipy.stats.mannwhitneyu retorna U_x = #pares (a_i > b_j) + 0.5*empates.
         rank_biserial = (2.0 * float(u_stat)) / (n_a * n_b) - 1.0
 
         return {
@@ -271,6 +461,37 @@ class CausalAndStatisticalEngine:
                 "Não é um estimador causal; pressupõe amostras independentes e não trata confundidores.",
             ],
         }
+
+    @staticmethod
+    def _cluster_robust_vcov(
+        X: np.ndarray,
+        residuals: np.ndarray,
+        clusters: np.ndarray,
+    ) -> np.ndarray:
+        """
+        Matriz de variância-covariância robusta a clusters (cluster-robust, Arellano / Liang-Zeger).
+
+        Agrupa observações por cluster (unidade), soma os escores (e_i * x_i) dentro
+        de cada cluster, constrói o "meat" como soma dos produtos externos dos escores
+        de cluster e aplica o sanduíche (X'X)^-1 meat (X'X)^-1 com ajuste de graus
+        de liberdade.
+        """
+        n, k = X.shape
+        xtx_inv = np.linalg.pinv(X.T @ X)
+        unique_clusters = np.unique(clusters)
+        n_clusters = len(unique_clusters)
+
+        meat = np.zeros((k, k))
+        for c in unique_clusters:
+            mask = clusters == c
+            scores = residuals[mask][:, None] * X[mask]  # shape (n_c, k)
+            cluster_score = scores.sum(axis=0)  # shape (k,)
+            meat += np.outer(cluster_score, cluster_score)
+
+        # Ajuste de dof: (M / (M - 1)) * ((n - 1) / (n - k))
+        dof_adj = (n_clusters / max(n_clusters - 1, 1)) * max((n - 1) / max(n - k, 1), 1.0)
+        vcov = dof_adj * (xtx_inv @ meat @ xtx_inv)
+        return vcov
 
     @staticmethod
     def ols_hc3_robust(y, X, feature_names: list[str] | None = None, alpha: float = 0.05) -> dict:
@@ -306,6 +527,7 @@ class CausalAndStatisticalEngine:
         se = np.sqrt(np.maximum(np.diag(vcov), 0.0))
 
         dof = max(n - k, 1)
+        t_crit = CausalAndStatisticalEngine._t_critical_95(dof)
         results = []
         for j in range(k):
             t_stat = float(beta[j] / se[j]) if se[j] > 0 else 0.0
@@ -316,8 +538,9 @@ class CausalAndStatisticalEngine:
                 "se_hc3": float(se[j]),
                 "t_stat": t_stat,
                 "p_value": p_val,
-                "ci95_low": float(beta[j] - 1.96 * se[j]),
-                "ci95_high": float(beta[j] + 1.96 * se[j]),
+                "ci95_low": float(beta[j] - t_crit * se[j]),
+                "ci95_high": float(beta[j] + t_crit * se[j]),
+                "t_critical_95": t_crit,
             })
 
         return {
@@ -330,6 +553,7 @@ class CausalAndStatisticalEngine:
             "limitations": [
                 "HC3 corrige heterocedasticidade de forma assintótica, não endogeneidade nem variáveis omitidas.",
                 "Pequenas amostras podem ter inferência instável mesmo com HC3.",
+                "Intervalos usam quantil t-Student com dof = n - k.",
             ],
         }
 
@@ -394,10 +618,11 @@ class CausalAndStatisticalEngine:
         pre_periods: int = 4,
         post_periods: int = 8,
         reference_period: int = -1,
+        cluster_se: bool = True,
     ) -> dict:
         """
         Event study de efeitos dinâmicos (leads/lags) com efeitos fixos de unidade e
-        erros-padrão robustos HC3.
+        erros-padrão robustos HC3 (opcionalmente em cluster por unidade).
 
         Para cada unidade tratada, define o tempo do evento (primeiro período com event_col==1)
         e constrói o período relativo (tempo - tempo_evento). Estima:
@@ -461,18 +686,27 @@ class CausalAndStatisticalEngine:
         n, k = X.shape
         dof = max(n - k, 1)
 
-        # Erros-padrão robustos HC3
-        xtx_inv = np.linalg.pinv(X.T @ X)
-        hat = X @ xtx_inv @ X.T
-        h = np.clip(np.diag(hat), 0.0, 1.0 - 1e-9)
-        meat = np.zeros((k, k))
-        for i in range(n):
-            xi = X[i:i + 1, :]
-            ei = float(residuals[i])
-            weight = (ei ** 2) / ((1.0 - h[i]) ** 2)
-            meat += weight * (xi.T @ xi)
-        vcov = xtx_inv @ meat @ xtx_inv
-        se = np.sqrt(np.maximum(np.diag(vcov), 0.0))
+        # Erros-padrão: HC3 simples ou cluster-robust por unidade
+        if cluster_se:
+            clusters = est_data[unit_col].to_numpy()
+            vcov = CausalAndStatisticalEngine._cluster_robust_vcov(X, residuals, clusters)
+            se = np.sqrt(np.maximum(np.diag(vcov), 0.0))
+            se_label = "se_cluster_robust"
+        else:
+            xtx_inv = np.linalg.pinv(X.T @ X)
+            hat = X @ xtx_inv @ X.T
+            h = np.clip(np.diag(hat), 0.0, 1.0 - 1e-9)
+            meat = np.zeros((k, k))
+            for i in range(n):
+                xi = X[i:i + 1, :]
+                ei = float(residuals[i])
+                weight = (ei ** 2) / ((1.0 - h[i]) ** 2)
+                meat += weight * (xi.T @ xi)
+            vcov = xtx_inv @ meat @ xtx_inv
+            se = np.sqrt(np.maximum(np.diag(vcov), 0.0))
+            se_label = "se_hc3"
+
+        t_crit = CausalAndStatisticalEngine._t_critical_95(dof)
 
         effects = {}
         for j, colname in enumerate(dummy_cols):
@@ -485,21 +719,24 @@ class CausalAndStatisticalEngine:
                 "relative_period": k_val,
                 "period_type": "lead" if k_val < 0 else "lag",
                 "effect": coef,
-                "se_hc3": se_j,
+                "se_hc3": se_j,  # mantido para retrocompatibilidade
+                se_label: se_j,
                 "t_stat": t_stat,
                 "p_value": p_val,
-                "ci95_low": float(coef - 1.96 * se_j),
-                "ci95_high": float(coef + 1.96 * se_j),
+                "ci95_low": float(coef - t_crit * se_j),
+                "ci95_high": float(coef + t_crit * se_j),
                 "n_obs_period": int((est_data["_rel"] == k_val).sum()),
             }
 
         return {
-            "method": "Event Study (efeitos dinâmicos leads/lags) com efeitos fixos de unidade e HC3 robusto",
+            "method": "Event Study (efeitos dinâmicos leads/lags) com efeitos fixos de unidade e erros robustos",
             "n_treated_units": int(len(treated_units)),
             "n_observations": int(n),
+            "n_clusters": int(est_data[unit_col].nunique()),
             "pre_periods": int(pre_periods),
             "post_periods": int(post_periods),
             "reference_period": int(reference_period),
+            "cluster_se": bool(cluster_se),
             "effects_by_period": effects,
             "parallel_trends_note": "Leads (períodos pré-tratamento) próximos de zero são compatíveis com tendências paralelas; leads significativos sugerem violação da pressuposição.",
             "evidence_status": "exploratory_estimate",
@@ -507,6 +744,7 @@ class CausalAndStatisticalEngine:
                 "Implementação simplificada com efeitos fixos de unidade; não inclui efeitos fixos de tempo nem controles nunca-tratados de forma completa.",
                 "Não é prova causal: pressupõe tendências paralelas e ausência de efeitos de antecipação relevantes.",
                 "HC3 corrige heterocedasticidade, não endogeneidade.",
+                "Cluster-robust por unidade controla autocorrelação serial intra-unidade quando cluster_se=True.",
             ],
         }
 

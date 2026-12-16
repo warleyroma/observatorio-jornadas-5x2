@@ -23,6 +23,7 @@ class HistoricalSeriesForecastResult:
     backtest_mape_meaningful: bool
     backtest_smape_pct: float
     backtest_mase: float | None
+    n_backtest_points: int
     is_observed_data: bool
     evidence_type: str
     directly_identifies_5x2: bool
@@ -37,8 +38,8 @@ class HistoricalTimeSeriesForecaster:
     """
     Motor preditivo empírico para séries históricas oficiais ingeridas (IBGE SIDRA / Ipeadata).
     Executa validação temporal out-of-sample (backtest rolling) e gera projeções com intervalos
-    de incerteza (P05-P95) via bootstrap de resíduos em blocos (block-bootstrap-ish), mantendo
-    separação epistêmica estrita:
+    de incerteza (P05-P95) via moving-block bootstrap sobre resíduos, mantendo separação
+    epistêmica estrita:
 
     - Os dados históricos de entrada são observados (is_observed_data=True);
     - As projeções geradas são estimativas estatísticas futuras (is_observed_data=False);
@@ -97,7 +98,6 @@ class HistoricalTimeSeriesForecaster:
 
         if len(dates) >= 2:
             diffs = np.diff(np.array([d.value for d in dates], dtype="datetime64[ns]").astype("float64"))
-            # datetime64[ns].value é nanossegundos; converte para dias.
             diff_days = np.median(diffs) / (1e9 * 3600 * 24)
             if diff_days <= 45:
                 return 12, f"Frequência detectada: mensal (espaçamento mediano ~{diff_days:.0f} dias) -> sazonalidade 12."
@@ -110,16 +110,38 @@ class HistoricalTimeSeriesForecaster:
             "assumindo sazonalidade trimestral (4). Informe period_season explicitamente se souber a frequência."
         )
 
+    @staticmethod
+    def _seasonal_dummy_for_index(idx: int, period_season: int, work: pd.DataFrame | None = None, s: int = 0) -> float:
+        """
+        Dummy sazonal alinhada ao calendário quando possível.
+
+        Se a série dispuser de `reference_date` parseável, usa o mês do ano
+        (period_season=12) ou trimestre (period_season=4) real da data, em vez de
+        alinhar pela posição do índice. Caso contrário, usa a posição do índice
+        como fallback (comportamento anterior).
+        """
+        if work is not None and "reference_date" in work.columns and idx < len(work):
+            try:
+                dt = pd.to_datetime(work["reference_date"].iloc[idx], errors="coerce")
+                if pd.notna(dt):
+                    if period_season == 12:
+                        return 1.0 if (dt.month == s + 1) else 0.0
+                    if period_season == 4:
+                        return 1.0 if (dt.quarter == s + 1) else 0.0
+            except Exception:
+                pass
+        return 1.0 if (idx % period_season == s) else 0.0
+
     # ------------------------------------------------------------------ #
     # Modelo de tendência + sazonalidade (OLS)
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _fit_trend_seasonal_ols(y: np.ndarray, period_season: int) -> tuple[np.ndarray, np.ndarray]:
+    def _fit_trend_seasonal_ols(y: np.ndarray, period_season: int, work: pd.DataFrame | None = None) -> tuple[np.ndarray, np.ndarray]:
         n = len(y)
         t = np.arange(n, dtype=float)
         cols = [np.ones(n), t]
         for s in range(1, max(1, period_season)):
-            cols.append((np.arange(n) % period_season == s).astype(float))
+            cols.append(np.array([HistoricalTimeSeriesForecaster._seasonal_dummy_for_index(i, period_season, work, s) for i in range(n)], dtype=float))
         X = np.column_stack(cols)
         beta, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
         fitted = X @ beta
@@ -127,11 +149,11 @@ class HistoricalTimeSeriesForecaster:
         return beta, residuals
 
     @staticmethod
-    def _predict_steps(beta: np.ndarray, start_idx: int, steps: int, period_season: int) -> np.ndarray:
+    def _predict_steps(beta: np.ndarray, start_idx: int, steps: int, period_season: int, work: pd.DataFrame | None = None) -> np.ndarray:
         t_fut = np.arange(start_idx, start_idx + steps, dtype=float)
         cols = [np.ones(steps), t_fut]
         for s in range(1, max(1, period_season)):
-            cols.append((np.arange(start_idx, start_idx + steps) % period_season == s).astype(float))
+            cols.append(np.array([HistoricalTimeSeriesForecaster._seasonal_dummy_for_index(start_idx + h, period_season, work, s) for h in range(steps)], dtype=float))
         X_fut = np.column_stack(cols)
         return X_fut @ beta
 
@@ -160,6 +182,43 @@ class HistoricalTimeSeriesForecaster:
         return denom if denom > 0 else None
 
     # ------------------------------------------------------------------ #
+    # Moving-block bootstrap correto
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _moving_block_bootstrap(
+        residuals: np.ndarray,
+        block_length: int,
+        n_bootstrap: int,
+        horizon_steps: int,
+        point_preds: np.ndarray,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """
+        Moving-block bootstrap padrão: amostra blocos contíguos de tamanho
+        `block_length` com reposição até completar o horizonte, preservando a
+        autocorrelação local dentro de cada bloco.
+
+        Retorna sim_paths de shape (n_bootstrap, horizon_steps).
+        """
+        n_res = len(residuals)
+        if n_res == 0:
+            return np.tile(point_preds, (n_bootstrap, 1))
+
+        # Número de blocos possíveis (início de bloco)
+        n_blocks = max(1, n_res - block_length + 1)
+        sim_paths = np.zeros((n_bootstrap, horizon_steps), dtype=float)
+        for b in range(n_bootstrap):
+            # Concatena blocos sorteados com reposição até completar o horizonte
+            noise_parts = []
+            while len(noise_parts) < horizon_steps:
+                start = int(rng.integers(0, n_blocks))
+                blk = residuals[start:start + block_length]
+                noise_parts.extend(blk.tolist())
+            noise = np.array(noise_parts[:horizon_steps], dtype=float)
+            sim_paths[b, :] = point_preds + noise
+        return sim_paths
+
+    # ------------------------------------------------------------------ #
     # Previsão
     # ------------------------------------------------------------------ #
     def forecast_dataframe(
@@ -182,15 +241,19 @@ class HistoricalTimeSeriesForecaster:
             period_season = int(period_season)
             frequency_note = f"Sazonalidade informada explicitamente: {period_season}."
 
-        # Validação temporal rolling 1-passo-à-frente nos últimos min(8, n//3) pontos.
-        n_bt = min(8, max(3, n // 3))
+        # Backtest rolling 1-passo-à-frente nos últimos pontos.
+        # Usa no mínimo 3 pontos e no máximo 12 (ou n//2), para séries curtas
+        # ainda ter pelo menos 3 pontos de validação sem comprometer o treino.
+        n_bt = min(12, max(3, n // 2))
+        # Garante que haja ao menos 1 ponto de treino antes do primeiro split
+        n_bt = min(n_bt, n - 1)
         backtest_idx = list(range(n - n_bt, n))
         bt_errors = []
         bt_pct_errors = []
         bt_naive_errs = []
         for split_idx in backtest_idx:
-            beta_bt, _ = self._fit_trend_seasonal_ols(y[:split_idx], period_season=period_season)
-            pred_1 = float(self._predict_steps(beta_bt, split_idx, 1, period_season=period_season)[0])
+            beta_bt, _ = self._fit_trend_seasonal_ols(y[:split_idx], period_season=period_season, work=work.iloc[:split_idx])
+            pred_1 = float(self._predict_steps(beta_bt, split_idx, 1, period_season=period_season, work=work.iloc[:split_idx])[0])
             actual_1 = float(y[split_idx])
             err = actual_1 - pred_1
             bt_errors.append(err)
@@ -210,23 +273,16 @@ class HistoricalTimeSeriesForecaster:
         mase = (mae / mase_denom) if (mase_denom is not None and mase_denom > 0) else None
 
         # Ajuste final com toda a série observada.
-        beta_full, residuals = self._fit_trend_seasonal_ols(y, period_season=period_season)
-        point_preds = self._predict_steps(beta_full, n, horizon_steps, period_season=period_season)
+        beta_full, residuals = self._fit_trend_seasonal_ols(y, period_season=period_season, work=work)
+        point_preds = self._predict_steps(beta_full, n, horizon_steps, period_season=period_season, work=work)
 
-        # Bootstrap de resíduos em blocos (moving-block-ish): cada réplica pede um
-        # bloco contíguo de resíduos, preservando a autocorrelação local dentro do caminho.
+        # Moving-block bootstrap correto (sem inflação ad-hoc de variância).
         rng = np.random.default_rng(self.seed)
         res_pool = residuals if len(residuals) >= 4 else bt_arr
         block_length = max(2, int(round(np.sqrt(len(res_pool)))))
-        n_blocks = max(1, len(res_pool) - block_length + 1)
-        block_starts = rng.integers(0, n_blocks, size=(n_bootstrap,))
-        sim_paths = np.zeros((n_bootstrap, horizon_steps), dtype=float)
-        for b in range(n_bootstrap):
-            start = int(block_starts[b])
-            for h in range(horizon_steps):
-                scale_h = np.sqrt(1.0 + 0.15 * h)
-                noise = float(res_pool[(start + h) % len(res_pool)]) * scale_h
-                sim_paths[b, h] = point_preds[h] + noise
+        sim_paths = self._moving_block_bootstrap(
+            res_pool, block_length, n_bootstrap, horizon_steps, point_preds, rng
+        )
 
         forecast_rows = []
         for h in range(horizon_steps):
@@ -244,9 +300,9 @@ class HistoricalTimeSeriesForecaster:
 
         limitations = (
             "Projeção estatística extrapolativa (não causal): não identifica efeitos de escala 5x2 vs 6x1. "
-            "Modelo de tendência linear + sazonalidade fixa por OLS; bootstrap em blocos curtos aproxima "
+            "Modelo de tendência linear + sazonalidade fixa por OLS; moving-block bootstrap aproxima "
             "a autocorrelação dos resíduos, mas pressupõe resíduos estacionários e não captura mudanças de "
-            "regime nem choques externos. Intervalos de incerteza são aproximados (block-bootstrap-ish). "
+            "regime nem choques externos. Intervalos de incerteza são aproximados (moving-block bootstrap). "
             "MAPE é reportado apenas quando significativo (média dos observados distante de zero). "
             f"{frequency_note}"
         )
@@ -266,6 +322,7 @@ class HistoricalTimeSeriesForecaster:
             backtest_mape_meaningful=mape_meaningful,
             backtest_smape_pct=round(smape, 4),
             backtest_mase=round(mase, 4) if mase is not None else None,
+            n_backtest_points=int(n_bt),
             is_observed_data=False,
             evidence_type="empirical_time_series_forecast",
             directly_identifies_5x2=False,

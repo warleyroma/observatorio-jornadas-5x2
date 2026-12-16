@@ -22,6 +22,7 @@ from observatorio_5x2.api.service import ObservatoryService
 from observatorio_5x2.survey.sampling import StratifiedSurveySampler
 from observatorio_5x2.survey.instrument import get_questionnaire_by_wave
 from observatorio_5x2.processing.local_data_pipeline import LocalEmpiricalDataPipeline
+from observatorio_5x2.models.predictive_engine import FutureImpactEngine
 
 st.set_page_config(page_title="Observatório 5x2 — Inteligência sobre Jornadas", layout="wide")
 
@@ -210,19 +211,99 @@ with tab2:
             st.error("Cenário customizado com inconsistências: " + "; ".join(val_errors))
 
         single_res = sim.simulate_scenario(custom_cfg, baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
+
+        # --- Badge epistêmico obrigatório (Tab 2: simulação não observada) ---
+        st.error(
+            "⚠️ **SIMULAÇÃO PARAMÉTRICA / MONTE CARLO — NÃO OBSERVADO — PARÂMETROS NÃO CALIBRADOS — NÃO É EVIDÊNCIA EMPIRÍCA.** "
+            "Os valores abaixo são projeções de cenário com coeficientes hipotéticos, não medições de efeito real da escala 5x2 vs 6x1."
+        )
+
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Jornada diária média", f"{single_res.daily_work_hours_avg:.2f} h")
+        wb = single_res.worker_projection["wellbeing_0_10"]
+        sl = single_res.worker_projection["sleep_hours_workday"]
         c2.metric(
             "Bem-estar projetado (0–10)",
-            f"{single_res.worker_projection['wellbeing_0_10']['mean']:.2f}",
-            f"IC90: {single_res.worker_projection['wellbeing_0_10']['p05']:.2f}–{single_res.worker_projection['wellbeing_0_10']['p95']:.2f}",
+            f"{wb['mean']:.2f}",
+            f"p05–p95 (simulação): {wb['p05']:.2f}–{wb['p95']:.2f}",
         )
-        c3.metric("Sono projetado (dias úteis)", f"{single_res.worker_projection['sleep_hours_workday']['mean']:.2f} h")
+        c3.metric("Sono projetado (dias úteis)", f"{sl['mean']:.2f} h", f"p05–p95: {sl['p05']:.2f}–{sl['p95']:.2f}")
         c4.metric("Necessidade contratação est.", f"{single_res.firm_projection['hiring_need_pct']['mean']:.1f}%")
+
+        # --- Coeficientes de cenário utilizados (transparência de parâmetros) ---
+        coeffs_wb = single_res.worker_projection.get("coefficients_used", {})
+        coeffs_firm = single_res.firm_projection.get("coefficients_used", {})
+        with st.expander("Parâmetros de cenário utilizados nesta projeção (não calibrados por padrão)"):
+            st.write(
+                "Os coeficientes abaixo são parâmetros de cenário hipotéticos. "
+                "Altere-os apenas se possuir fonte empírica para calibração."
+            )
+            param_rows = []
+            for k, v in {**coeffs_wb, **coeffs_firm}.items():
+                param_rows.append({"parâmetro": k, "valor": v})
+            st.dataframe(pd.DataFrame(param_rows), use_container_width=True, hide_index=True)
+            st.caption(
+                "Use `FutureImpactEngine.set_coefficients(...)` ou "
+                "`.calibrate_from_observed(...)` no código para substituir valores "
+                "hipotéticos por valores calibrados a partir de dados observados."
+            )
+
+        # --- Análise de sensibilidade dos coeficientes hipotéticos ---
+        with st.expander("Análise de sensibilidade (um-parâmetro-de-cada-vez)"):
+            st.write(
+                "Varia cada coeficiente hipotético ±20% e mostra o impacto na média de "
+                "bem-estar projetado. Quanto maior o intervalo de saída, mais sensível é a projeção."
+            )
+            engine = FutureImpactEngine(seed=42)
+            fixed = dict(
+                baseline_free_time_hours=2.5,
+                baseline_sleep_hours=6.2,
+                baseline_wellbeing_0_10=5.2,
+                weekly_hours_delta=float(custom_cfg.weekly_contracted_hours - baseline_hours),
+                daily_commute_hours=custom_cfg.daily_commute_hours,
+                consecutive_days_off=custom_cfg.consecutive_days_off,
+                worker_choice_autonomy=custom_cfg.worker_choice_autonomy,
+                horizon=custom_cfg.horizon,
+                n_simulations=n_sims,
+            )
+            sens_rows = []
+            for coef_name in [
+                "coef_wb_hours", "coef_wb_commute", "coef_wb_consecutive",
+                "coef_wb_autonomy", "coef_sleep_consecutive",
+            ]:
+                base_val = float(getattr(engine, coef_name))
+                for mult in (0.8, 1.2):
+                    test_engine = FutureImpactEngine(seed=42)
+                    test_engine.set_coefficients(**{coef_name: base_val * mult})
+                    res = test_engine.project_worker_outcomes(**fixed)
+                    sens_rows.append({
+                        "parameter": coef_name,
+                        "value": round(base_val * mult, 4),
+                        "multiplier": mult,
+                        "output_value": round(res["wellbeing_0_10"]["mean"], 4),
+                    })
+            if sens_rows:
+                sens_df = pd.DataFrame(sens_rows)
+                summary = (
+                    sens_df.groupby("parameter")["output_value"]
+                    .agg(["min", "max", "mean"])
+                    .reset_index()
+                    .rename(columns={"min": "output_min", "max": "output_max", "mean": "output_mean"})
+                )
+                summary["output_range"] = (summary["output_max"] - summary["output_min"]).round(6)
+                st.write("**Resumo por parâmetro:**")
+                st.dataframe(summary.round(4), use_container_width=True, hide_index=True)
+                st.write("**Detalhe das variações:**")
+                st.dataframe(sens_df.round(4), use_container_width=True, hide_index=True)
 
         df_comp = sim.compare_scenarios([ref_6x1, custom_cfg, ref_5x2_40], baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
         st.dataframe(df_comp, use_container_width=True)
 
+        # --- KPIs com intervalos de incerteza da simulação ---
+        ci95 = {
+            "W03": (sl["p05"], sl["p95"]),
+            "W05": (wb["p05"], wb["p95"]),
+        }
         kpis = ObservatoryIndicatorBuilder.build_worker_kpis(
             avg_daily_work_hours=single_res.daily_work_hours_avg,
             avg_commute_hours=commute_h,
@@ -230,6 +311,8 @@ with tab2:
             avg_free_time_hours=single_res.worker_projection["weekday_free_time_hours"]["mean"],
             wellbeing_score_0_10=single_res.worker_projection["wellbeing_0_10"]["mean"],
             is_observed_data=False,
+            ci95=ci95,
+            parameters_used=FutureImpactEngine(seed=42).parameter_specs(),
         )
         st.markdown("#### Indicadores Consolidados do Trabalhador (`is_observed_data=False`)")
         kpi_df = ObservatoryIndicatorBuilder.to_dataframe(kpis)
@@ -243,6 +326,10 @@ with tab2:
                     f"Natureza: {k.nature} | Evidência: {k.evidence_type} | "
                     f"Observado: {k.is_observed_data}"
                 )
+                if k.ci95_low is not None and k.ci95_high is not None:
+                    st.write(f"- Intervalo p05–p95: {k.ci95_low:.2f} – {k.ci95_high:.2f}")
+                if k.uncertainty_note:
+                    st.write(f"- {k.uncertainty_note}")
                 st.write(f"- Fonte: {k.source}")
                 st.write(f"- Período: {k.period}")
                 st.write(f"- Metodologia: {k.methodology}")

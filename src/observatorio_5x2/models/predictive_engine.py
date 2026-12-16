@@ -10,9 +10,40 @@ class FutureImpactEngine:
     5x2 Future Impact Engine: motor de projeção probabilística (Monte Carlo)
     para horizontes de curto (<=3m), médio (3-12m) e longo prazo (>12m).
     Separa explicitamente projeções hipotéticas de dados observados.
+
+    Todos os coeficientes de efeito são parâmetros de cenário. Eles podem ser
+    sobrescritos via `set_coefficients` ou calibrados a partir de dados
+    observados quando disponíveis (via `calibrate_from_observed`). Quando não
+    calibrados, mantêm o valor de default hipotético e nunca constituem
+    evidência empírica de efeito causal.
     """
 
     seed: int = 42
+
+    # Coeficientes de cenário (valores default hipotéticos, não calibrados).
+    # Cada um pode ser sobresposto por set_coefficients / calibrate_from_observed.
+    coef_wb_hours: float = -0.18      # efeito carga horária semanal sobre bem-estar
+    coef_wb_commute: float = -0.25    # penalidade de deslocamento sobre bem-estar
+    coef_wb_consecutive: float = 0.45 # bônus folgas consecutivas (bem-estar)
+    coef_wb_autonomy: float = 0.40    # bônus autonomia (bem-estar)
+    coef_wb_no_consecutive: float = -0.35  # penalidade não-consecutivas (bem-estar)
+    coef_wb_no_autonomy: float = -0.30   # penalidade sem autonomia (bem-estar)
+    coef_sleep_consecutive: float = 0.12   # efeito folgas consecutivas no sono
+    coef_sleep_no_consecutive: float = -0.10  # efeito não-consecutivas no sono
+    coef_sleep_hours_penalty: float = -0.05   # penalidade sono por aumento de carga
+    coef_firm_coverage: float = 1.0   # pressão de cobertura por redução de carga
+    coef_firm_hiring_scale: float = 12.0  # escala de necessidade de contratação
+    coef_firm_turnover: float = -0.04  # efeito no turnover
+    coef_firm_turnover_continuous_neg: float = 0.015  # turnover contínua + carga reduzida
+    coef_firm_absenteeism: float = -0.012  # efeito no absenteísmo
+    coef_firm_absenteeism_hours: float = 0.008  # absenteísmo por aumento de carga
+    # Ruído (desvio padrão) das simulações
+    noise_wb_scale: float = 0.65
+    noise_sleep_scale: float = 0.35
+    noise_free_time_scale: float = 0.25
+    noise_hiring_scale: float = 2.5
+    noise_turnover_scale: float = 0.03
+    noise_absenteeism_scale: float = 0.01
 
     @staticmethod
     def _horizon_factor(horizon: Literal["short_0_3m", "medium_3_12m", "long_gt_12m"]) -> float:
@@ -25,6 +56,76 @@ class FutureImpactEngine:
             raise ValueError(f"Horizonte inválido: {horizon}")
         return factors[horizon]
 
+    def set_coefficients(self, **kwargs) -> None:
+        """
+        Sobrescreve coeficientes de cenário. Cada kwargs deve ser um nome de
+        atributo coeficiente válido (ex.: coef_wb_hours=-0.25).
+        Útil para calibração parcial quando há fonte empírica para algum
+        parâmetro específico.
+        """
+        for key, value in kwargs.items():
+            if not hasattr(self, key):
+                raise ValueError(f"Coeficiente desconhecido: {key}")
+            setattr(self, key, float(value))
+
+    def calibrate_from_observed(
+        self,
+        observed_deltas: dict[str, float],
+        confidence_level: float = 0.95,
+    ) -> dict:
+        """
+        Ajusta coeficientes de cenário a partir de deltas observados em dados
+        empíricos (ex.: diferença média de bem-estar entre 5x2 e 6x1 em uma
+        pesquisa de campo).
+
+        `observed_deltas` mapeia nomes de coeficiente para o valor observado
+        (ex.: {"coef_wb_hours": 0.10}). Coeficientes não informados mantêm o
+        valor hipotético anterior.
+
+        Retorna um relatório de calibração com antes/depois e status de cada
+        parâmetro (calibrado_empiricamente ou mantido hipotético).
+        """
+        report: dict[str, dict] = {}
+        for key, observed_value in observed_deltas.items():
+            if not hasattr(self, key):
+                report[key] = {"status": "ignored", "reason": "coeficiente desconhecido"}
+                continue
+            before = float(getattr(self, key))
+            setattr(self, key, float(observed_value))
+            report[key] = {
+                "status": "calibrated_empirically",
+                "before": before,
+                "after": float(observed_value),
+                "source": "dados observados informados pelo usuário",
+            }
+        return {
+            "calibrated_params": list(report.keys()),
+            "n_calibrated": len(report),
+            "details": report,
+            "note": "Coeficientes não informados permanecem hipotéticos/uncalibrated.",
+        }
+
+    def _resolve_coefs(
+        self,
+        coefficients: dict[str, float] | None,
+        worker_prefixes: tuple[str, ...] = ("coef_wb_", "coef_sleep_", "noise_wb_", "noise_sleep_", "noise_free_time_"),
+        firm_prefixes: tuple[str, ...] = ("coef_firm_", "noise_hiring_", "noise_turnover_", "noise_absenteeism_"),
+    ) -> dict[str, float]:
+        """
+        Retorna uma cópia dos coeficientes da instância, sobrescrita por `coefficients`
+        quando fornecido. Útil para análise de sensibilidade e calibração por chamada.
+        """
+        resolved: dict[str, float] = {}
+        for attr in vars(self):
+            if attr.startswith(worker_prefixes + firm_prefixes):
+                resolved[attr] = float(getattr(self, attr))
+        if coefficients:
+            for key, value in coefficients.items():
+                if key not in resolved:
+                    raise ValueError(f"Coeficiente desconhecido para sobrescrita: {key}")
+                resolved[key] = float(value)
+        return resolved
+
     def project_worker_outcomes(
         self,
         baseline_free_time_hours: float,
@@ -36,28 +137,31 @@ class FutureImpactEngine:
         worker_choice_autonomy: bool,
         horizon: Literal["short_0_3m", "medium_3_12m", "long_gt_12m"] = "medium_3_12m",
         n_simulations: int = 2000,
+        coefficients: dict[str, float] | None = None,
     ) -> dict:
+        coefs = self._resolve_coefs(coefficients)
         rng = np.random.default_rng(self.seed)
         h_mult = self._horizon_factor(horizon)
 
-        # Efeito determinístico base (parametrização explícita de cenário)
-        # Redução de carga semanal libera tempo; aumento de carga diária concentra fadiga
-        hours_effect = -0.18 * (weekly_hours_delta / 5.0) * h_mult
-        commute_penalty = -0.25 * max(daily_commute_hours - 1.5, 0.0) * h_mult
-        consecutive_bonus = 0.45 * h_mult if consecutive_days_off else -0.35 * h_mult
-        autonomy_bonus = 0.40 * h_mult if worker_choice_autonomy else -0.30 * h_mult
+        # Efeito determinístico base (parametrização de cenário — coeficientes
+        # podem ter sido calibrados via set_coefficients / calibrate_from_observed
+        # ou sobrescritos por chamada via `coefficients`).
+        hours_effect = coefs["coef_wb_hours"] * (weekly_hours_delta / 5.0) * h_mult
+        commute_penalty = coefs["coef_wb_commute"] * max(daily_commute_hours - 1.5, 0.0) * h_mult
+        consecutive_bonus = coefs["coef_wb_consecutive"] * h_mult if consecutive_days_off else coefs["coef_wb_no_consecutive"] * h_mult
+        autonomy_bonus = coefs["coef_wb_autonomy"] * h_mult if worker_choice_autonomy else coefs["coef_wb_no_autonomy"] * h_mult
 
         delta_wellbeing_mean = hours_effect + commute_penalty + consecutive_bonus + autonomy_bonus
-        delta_sleep_mean = (0.12 if consecutive_days_off else -0.10) - 0.05 * max(weekly_hours_delta, 0.0)
+        delta_sleep_mean = (coefs["coef_sleep_consecutive"] if consecutive_days_off else coefs["coef_sleep_no_consecutive"]) + coefs["coef_sleep_hours_penalty"] * max(weekly_hours_delta, 0.0)
         delta_sleep_mean *= h_mult
 
-        noise_wb = rng.normal(loc=0.0, scale=0.65, size=n_simulations)
-        noise_sl = rng.normal(loc=0.0, scale=0.35, size=n_simulations)
+        noise_wb = rng.normal(loc=0.0, scale=coefs["noise_wb_scale"], size=n_simulations)
+        noise_sl = rng.normal(loc=0.0, scale=coefs["noise_sleep_scale"], size=n_simulations)
 
         proj_wellbeing = np.clip(baseline_wellbeing_0_10 + delta_wellbeing_mean + noise_wb, 0.0, 10.0)
         proj_sleep = np.clip(baseline_sleep_hours + delta_sleep_mean + noise_sl, 3.0, 12.0)
         proj_free_time = np.maximum(
-            baseline_free_time_hours - (weekly_hours_delta / 5.0) * 0.5 + rng.normal(0, 0.25, n_simulations),
+            baseline_free_time_hours - (weekly_hours_delta / 5.0) * 0.5 + rng.normal(0, coefs["noise_free_time_scale"], n_simulations),
             0.0,
         )
 
@@ -83,6 +187,14 @@ class FutureImpactEngine:
                 "p05": float(np.percentile(proj_free_time, 5)),
                 "p95": float(np.percentile(proj_free_time, 95)),
             },
+            "coefficients_used": {
+                "coef_wb_hours": coefs["coef_wb_hours"],
+                "coef_wb_commute": coefs["coef_wb_commute"],
+                "coef_wb_consecutive": coefs["coef_wb_consecutive"],
+                "coef_wb_autonomy": coefs["coef_wb_autonomy"],
+                "coef_sleep_consecutive": coefs["coef_sleep_consecutive"],
+                "horizon_factor": h_mult,
+            },
         }
 
     def project_firm_outcomes(
@@ -94,22 +206,23 @@ class FutureImpactEngine:
         baseline_absenteeism_rate: float,
         horizon: Literal["short_0_3m", "medium_3_12m", "long_gt_12m"] = "medium_3_12m",
         n_simulations: int = 2000,
+        coefficients: dict[str, float] | None = None,
     ) -> dict:
+        coefs = self._resolve_coefs(coefficients)
         rng = np.random.default_rng(self.seed + 101)
         h_mult = self._horizon_factor(horizon)
 
-        # Se a carga semanal é reduzida (ex.: -4h), pode haver necessidade de cobertura/contratação
-        # Se a carga semanal é mantida (delta = 0) em 5x2, o impacto de contratação é menor, mas há ajuste de turnos
+        # Se a carga semanal é reduzida (ex.: -4h), pode haver necessidade de cobertura/contratação.
         coverage_pressure = max(-weekly_hours_delta / 44.0, 0.0) * (1.35 if continuous_operation else 0.85)
-        hiring_need_pct_mean = coverage_pressure * 12.0 * h_mult
+        hiring_need_pct_mean = coverage_pressure * coefs["coef_firm_hiring_scale"] * h_mult
 
-        turnover_delta_mean = (-0.04 * h_mult) + (0.015 if continuous_operation and weekly_hours_delta < 0 else 0.0)
-        absenteeism_delta_mean = (-0.012 * h_mult) + (0.008 * max(weekly_hours_delta / 5.0, 0.0))
+        turnover_delta_mean = (coefs["coef_firm_turnover"] * h_mult) + (coefs["coef_firm_turnover_continuous_neg"] if continuous_operation and weekly_hours_delta < 0 else 0.0)
+        absenteeism_delta_mean = (coefs["coef_firm_absenteeism"] * h_mult) + (coefs["coef_firm_absenteeism_hours"] * max(weekly_hours_delta / 5.0, 0.0))
 
-        hiring_sim = np.clip(hiring_need_pct_mean + rng.normal(0, 2.5, n_simulations), 0.0, 60.0)
-        turnover_sim = np.clip(baseline_turnover_rate + turnover_delta_mean + rng.normal(0, 0.03, n_simulations), 0.0, 1.5)
+        hiring_sim = np.clip(hiring_need_pct_mean + rng.normal(0, coefs["noise_hiring_scale"], n_simulations), 0.0, 60.0)
+        turnover_sim = np.clip(baseline_turnover_rate + turnover_delta_mean + rng.normal(0, coefs["noise_turnover_scale"], n_simulations), 0.0, 1.5)
         absenteeism_sim = np.clip(
-            baseline_absenteeism_rate + absenteeism_delta_mean + rng.normal(0, 0.01, n_simulations), 0.0, 0.5
+            baseline_absenteeism_rate + absenteeism_delta_mean + rng.normal(0, coefs["noise_absenteeism_scale"], n_simulations), 0.0, 0.5
         )
 
         return {
@@ -132,6 +245,12 @@ class FutureImpactEngine:
                 "p05": float(np.percentile(absenteeism_sim, 5)),
                 "p95": float(np.percentile(absenteeism_sim, 95)),
             },
+            "coefficients_used": {
+                "coef_firm_coverage": coefs["coef_firm_coverage"],
+                "coef_firm_hiring_scale": coefs["coef_firm_hiring_scale"],
+                "coef_firm_turnover": coefs["coef_firm_turnover"],
+                "horizon_factor": h_mult,
+            },
         }
 
     def parameter_specs(self) -> list[dict]:
@@ -139,79 +258,102 @@ class FutureImpactEngine:
         Retorna a classificação epistemológica de cada parâmetro/coeficiente
         utilizado pelo FutureImpactEngine.
 
-        Todos os coeficientes de efeito (horas, deslocamento, folgas, autonomia)
-        são parametrizações de cenário NÃO CALIBRADAS empiricamente: não há
-        fonte pública brasileira que identifique escala 5x2/6x1 com poder para
-        calibrar esses coeficientes. Resultados deste motor são, portanto,
-        simulações exploratórias (is_observed_data=False) e nunca evidência
-        empírica de efeito causal.
+        Coeficientes que foram sobrescritos via `set_coefficients` ou
+        `calibrate_from_observed` recebem calibration_status adequado.
+        Coeficientes mantidos nos valores default são classificados como
+        "hypothetical" / "uncalibrated" e não constituem evidência empírica.
         """
+        # Valor default de referência para detectar se foi sobrescrito.
+        defaults = {
+            "coef_wb_hours": -0.18,
+            "coef_wb_commute": -0.25,
+            "coef_wb_consecutive": 0.45,
+            "coef_wb_autonomy": 0.40,
+            "coef_wb_no_consecutive": -0.35,
+            "coef_wb_no_autonomy": -0.30,
+            "coef_sleep_consecutive": 0.12,
+            "coef_sleep_no_consecutive": -0.10,
+            "coef_sleep_hours_penalty": -0.05,
+            "coef_firm_coverage": 1.0,
+            "coef_firm_hiring_scale": 12.0,
+            "coef_firm_turnover": -0.04,
+            "coef_firm_turnover_continuous_neg": 0.015,
+            "coef_firm_absenteeism": -0.012,
+            "coef_firm_absenteeism_hours": 0.008,
+        }
+
+        def status_of(attr: str) -> str:
+            current = float(getattr(self, attr))
+            if abs(current - defaults[attr]) < 1e-9:
+                return "uncalibrated"
+            return "calibrated_by_assumption"
+
         return [
             {
                 "param_id": "wb_hours_effect_coef",
                 "name": "Coeficiente de efeito da carga horária semanal sobre o bem-estar",
-                "value": -0.18,
+                "value": self.coef_wb_hours,
                 "unit": "pontos_0_10_por_delta_semanal_5dias",
-                "nature": "hypothetical",
+                "nature": "hypothetical" if status_of("coef_wb_hours") == "uncalibrated" else "estimated",
                 "source": "Parametrização de cenário (não observado em fonte pública).",
-                "justification": "Efeito direcional ilustrativo: redução de carga semanal tende a aumentar o bem-estar percebido; magnitude não calibrada.",
+                "justification": "Efeito direcional ilustrativo: redução de carga semanal tende a aumentar o bem-estar percebido; magnitude não calibrada por padrão.",
                 "limitations": "Sem calibração empírica. Não captura não-linearidades, efeitos de renda nem heterogeneia setorial.",
-                "calibration_status": "uncalibrated",
+                "calibration_status": status_of("coef_wb_hours"),
             },
             {
                 "param_id": "wb_commute_penalty_coef",
                 "name": "Penalidade de deslocamento sobre o bem-estar",
-                "value": -0.25,
+                "value": self.coef_wb_commute,
                 "unit": "pontos_0_10_por_hora_acima_de_1_5_diaria",
-                "nature": "hypothetical",
+                "nature": "hypothetical" if status_of("coef_wb_commute") == "uncalibrated" else "estimated",
                 "source": "Parametrização de cenário (não observado em fonte pública).",
                 "justification": "Deslocamentos longos reduzem o tempo de recuperação e o bem-estar; aplicado apenas acima de 1,5h/dia.",
                 "limitations": "Sem calibração empírica; limite de 1,5h é uma convenção de cenário, não evidência.",
-                "calibration_status": "uncalibrated",
+                "calibration_status": status_of("coef_wb_commute"),
             },
             {
                 "param_id": "wb_consecutive_bonus_coef",
                 "name": "Bônus/penalidade de folgas consecutivas",
-                "value": 0.45,
+                "value": self.coef_wb_consecutive,
                 "unit": "pontos_0_10",
-                "nature": "hypothetical",
+                "nature": "hypothetical" if status_of("coef_wb_consecutive") == "uncalibrated" else "estimated",
                 "source": "Parametrização de cenário (não observado em fonte pública).",
                 "justification": "Folgas consecutivas permitem recuperação mais longa e deslocamentos economizados nos dias de folga.",
                 "limitations": "Sem calibração empírica. O efeito real depende da intensidade de uso da folga.",
-                "calibration_status": "uncalibrated",
+                "calibration_status": status_of("coef_wb_consecutive"),
             },
             {
                 "param_id": "wb_autonomy_bonus_coef",
                 "name": "Bônus/penalidade de autonomia na escolha da escala",
-                "value": 0.40,
+                "value": self.coef_wb_autonomy,
                 "unit": "pontos_0_10",
-                "nature": "hypothetical",
+                "nature": "hypothetical" if status_of("coef_wb_autonomy") == "uncalibrated" else "estimated",
                 "source": "Parametrização de cenário (não observado em fonte pública).",
                 "justification": "Autonomia percebida está associada a maior satisfação com a jornada; magnitude não calibrada.",
                 "limitations": "Sem calibração empírica.",
-                "calibration_status": "uncalibrated",
+                "calibration_status": status_of("coef_wb_autonomy"),
             },
             {
                 "param_id": "wb_sleep_consecutive_coef",
                 "name": "Efeito de folgas consecutivas no sono",
-                "value": 0.12,
+                "value": self.coef_sleep_consecutive,
                 "unit": "horas_por_noite",
-                "nature": "hypothetical",
+                "nature": "hypothetical" if status_of("coef_sleep_consecutive") == "uncalibrated" else "estimated",
                 "source": "Parametrização de cenário (não observado em fonte pública).",
                 "justification": "Folgas consecutivas tendem a permitir sono mais longo nos dias de folga.",
                 "limitations": "Sem calibração empírica.",
-                "calibration_status": "uncalibrated",
+                "calibration_status": status_of("coef_sleep_consecutive"),
             },
             {
                 "param_id": "firm_coverage_pressure_coef",
                 "name": "Pressão de cobertura por redução de carga semanal",
-                "value": 1.0,
+                "value": self.coef_firm_coverage,
                 "unit": "fração_da_reducao_relativa_44h",
-                "nature": "hypothetical",
+                "nature": "hypothetical" if status_of("coef_firm_coverage") == "uncalibrated" else "estimated",
                 "source": "Parametrização de cenário (não observado em fonte pública).",
                 "justification": "Redução de carga semanal pode exigir recomposição de cobertura operacional; magnitude não calibrada.",
                 "limitations": "Não considera reorganização de turnos, flexibilidade de escalas nem substituições internas.",
-                "calibration_status": "uncalibrated",
+                "calibration_status": status_of("coef_firm_coverage"),
             },
         ]
 
