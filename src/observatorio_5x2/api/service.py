@@ -41,7 +41,7 @@ class ObservatoryService:
             avg_sleep_hours=float(best_row["sono_medio_h"]),
             avg_free_time_hours=3.2,
             wellbeing_score_0_10=float(best_row["bem_estar_medio"]),
-            is_observed_data=False,
+            evidence_origin="simulated",
         )
         kpis_path = output_dir / "executive_worker_kpis.csv"
         ObservatoryIndicatorBuilder.to_dataframe(kpis).to_csv(kpis_path, index=False, encoding="utf-8")

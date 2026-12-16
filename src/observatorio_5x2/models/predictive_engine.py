@@ -119,28 +119,43 @@ class FutureImpactEngine:
         value: float,
         source: str,
         period: str | None = None,
-        nature: Literal["observed", "estimated", "derived"] = "observed",
+        nature: Literal["observed_official", "primary_research", "user_informed", "estimated", "derived"] = "user_informed",
     ) -> None:
         """
-        Registra um parâmetro de entrada (baseline) ancorado em dado oficial ou
-        outra fonte empírica. Não altera coeficientes de efeito (coef_*), apenas
-        os valores de entrada do cenário (ex.: horas semanais de referência,
-        sono baseline, rotatividade baseline).
+        Registra um parâmetro de entrada (baseline) com classificação epistêmica
+        explícita. Não altera coeficientes de efeito (coef_*), apenas os valores
+        de entrada do cenário (ex.: horas semanais de referência, sono baseline,
+        rotatividade baseline).
+
+        Apenas dados provenientes de ingestão oficial (SIDRA, Ipeadata, RAIS,
+        CAGED, DATASUS) ou de pesquisa primária validada devem usar
+        nature="observed_official" ou "primary_research". Entradas manuais via
+        interface devem usar nature="user_informed" e nunca são classificadas
+        como observadas empíricas.
 
         Exemplo de uso com dados oficiais:
             engine.set_observed_baseline(
                 "baseline_weekly_hours", 44.0,
                 source="IBGE SIDRA — PNAD Contínua",
                 period="2024",
-                nature="observed",
+                nature="observed_official",
+            )
+
+        Exemplo de entrada manual do usuário (nunca classificada como observada):
+            engine.set_observed_baseline(
+                "baseline_weekly_hours", 40.0,
+                source="Entrada manual via interface do usuário",
+                period="não informado",
+                nature="user_informed",
             )
         """
         self.observed_baselines[param_id] = float(value)
+        is_empirical = nature in ("observed_official", "primary_research")
         self.observed_baseline_meta[param_id] = {
             "source": source,
             "period": period,
             "nature": nature,
-            "calibration_status": "calibrated_empirically" if nature == "observed" else "calibrated_by_assumption",
+            "calibration_status": "calibrated_empirically" if is_empirical else "calibrated_by_assumption",
         }
 
     def get_observed_baseline(self, param_id: str) -> float | None:
@@ -492,7 +507,7 @@ class FutureImpactEngine:
 # FASE 2 — Estruturas de jornada, orçamento de tempo e comparação de regimes
 # ============================================================================
 
-PARAMETER_NATURES = ("observed", "estimated", "derived", "hypothetical", "user_configured")
+PARAMETER_NATURES = ("observed_official", "primary_research", "user_informed", "estimated", "derived", "hypothetical", "user_configured")
 CALIBRATION_STATUSES = ("uncalibrated", "calibrated_empirically", "calibrated_by_assumption")
 REGIME_CLASSIFICATIONS = ("6x1", "5x2", "5x1", "12x36", "variable", "unknown", "other")
 

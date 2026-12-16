@@ -13,12 +13,13 @@ class TestPhase6ServiceAndKPIs(unittest.TestCase):
             avg_sleep_hours=6.8,
             avg_free_time_hours=3.5,
             wellbeing_score_0_10=6.6,
-            is_observed_data=False,
+            evidence_origin="simulated",
         )
         df = ObservatoryIndicatorBuilder.to_dataframe(recs)
         self.assertEqual(len(df), 5)
         self.assertTrue((df["is_observed_data"] == False).all())
-        self.assertTrue((df["evidence_type"] == "simulation").all())
+        self.assertTrue((df["evidence_origin"] == "simulated").all())
+        self.assertTrue((df["is_user_input"] == False).all())
 
     def test_executive_report_generation(self):
         with tempfile.TemporaryDirectory() as tmpdir:

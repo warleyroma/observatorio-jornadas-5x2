@@ -236,43 +236,49 @@ with tab2:
                 "hipotéticos a menos que você insira dados empíricos próprios via `calibrate_from_observed`. "
                 "Bases oficiais não identificam escala 5x2 vs 6x1 diretamente; servem apenas como referência de entrada."
             )
+            st.info(
+                "⚠️ **Entradas manuais via interface nunca são classificadas como observadas.** "
+                "Valores digitados nos campos abaixo são registrados como `user_informed` (informado pelo usuário), "
+                "não como `observed_official`. Apenas dados ingeridos via fontes oficiais (SIDRA, Ipeadata, RAIS, "
+                "CAGED, DATASUS) ou pesquisa primária validada recebem classificação `observed_official` / `primary_research`."
+            )
             cal_col1, cal_col2 = st.columns(2)
             with cal_col1:
                 baseline_obs = engine.get_observed_baseline("baseline_weekly_hours") if hasattr(engine, "get_observed_baseline") else None
                 default_hours = float(baseline_obs) if baseline_obs is not None else float(baseline_hours)
                 baseline_weekly_hours_off = st.number_input(
-                    "Carga semanal de referência (h) — ancorar em fonte oficial",
+                    "Carga semanal de referência (h) — entrada manual do usuário",
                     min_value=30.0, max_value=60.0,
                     value=default_hours,
                     step=1.0,
                 )
-                if st.button("Registrar carga semanal como observada"):
+                if st.button("Registrar carga semanal como informada pelo usuário"):
                     engine.set_observed_baseline(
                         "baseline_weekly_hours", baseline_weekly_hours_off,
-                        source="Entrada do usuário (ancorar em fonte oficial: IBGE SIDRA / RAIS / CAGED)",
+                        source="Entrada manual via interface (user_informed — nunca classificada como observada)",
                         period="não informado",
-                        nature="observed",
+                        nature="user_informed",
                     )
-                    st.success("Baseline de carga semanal registrado como observado.")
+                    st.success("Baseline de carga semanal registrado como informado pelo usuário.")
                     st.rerun()
             with cal_col2:
                 baseline_turnover_obs = engine.get_observed_baseline("baseline_turnover_rate") if hasattr(engine, "get_observed_baseline") else None
                 default_turnover = float(baseline_turnover_obs) if baseline_turnover_obs is not None else 0.35
                 baseline_turnover_off = st.number_input(
-                    "Taxa de turnover baseline — ancorar em fonte oficial",
+                    "Taxa de turnover baseline — entrada manual do usuário",
                     min_value=0.0, max_value=1.0,
                     value=default_turnover,
                     step=0.01,
                     format="%.3f",
                 )
-                if st.button("Registrar turnover como observado"):
+                if st.button("Registrar turnover como informado pelo usuário"):
                     engine.set_observed_baseline(
                         "baseline_turnover_rate", baseline_turnover_off,
-                        source="Entrada do usuário (ancorar em fonte oficial: RAIS / CAGED)",
+                        source="Entrada manual via interface (user_informed — nunca classificada como observada)",
                         period="não informado",
-                        nature="observed",
+                        nature="user_informed",
                     )
-                    st.success("Baseline de turnover registrado como observado.")
+                    st.success("Baseline de turnover registrado como informado pelo usuário.")
                     st.rerun()
 
             st.markdown("#### Status de calibração atual")
@@ -427,7 +433,7 @@ with tab2:
             avg_sleep_hours=single_res.worker_projection["sleep_hours_workday"]["mean"],
             avg_free_time_hours=single_res.worker_projection["weekday_free_time_hours"]["mean"],
             wellbeing_score_0_10=single_res.worker_projection["wellbeing_0_10"]["mean"],
-            is_observed_data=False,
+            evidence_origin="simulated",
             ci95=ci95,
             parameters_used=engine.parameter_specs(),
         )
@@ -440,8 +446,7 @@ with tab2:
                 st.markdown(f"**{k.indicator_id} — {k.name}**")
                 st.write(
                     f"- Valor: {k.value} {k.unit} | Categoria: {k.category} | "
-                    f"Natureza: {k.nature} | Evidência: {k.evidence_type} | "
-                    f"Observado: {k.is_observed_data}"
+                    f"Natureza: {k.nature} | Origem: {k.evidence_origin} | Observado: {k.is_observed_data} | Usuário: {k.is_user_input} | "
                 )
                 if k.ci95_low is not None and k.ci95_high is not None:
                     st.write(f"- Intervalo p05–p95: {k.ci95_low:.2f} – {k.ci95_high:.2f}")
