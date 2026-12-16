@@ -216,6 +216,12 @@ with tab2:
             st.session_state.impact_engine = FutureImpactEngine(seed=42)
         engine = st.session_state.impact_engine
 
+        # Se o engine persistido foi criado por uma versão anterior do código
+        # (sem os novos métodos de calibração), recria-o para garantir a API completa.
+        if not hasattr(engine, "set_observed_baseline") or not hasattr(engine, "calibration_summary"):
+            st.session_state.impact_engine = FutureImpactEngine(seed=42)
+            engine = st.session_state.impact_engine
+
         # Compartilha a mesma instância calibrada com o simulador de cenário.
         sim = WorkScheduleScenarioSimulator(seed=42)
         sim.engine = engine
@@ -232,7 +238,8 @@ with tab2:
             )
             cal_col1, cal_col2 = st.columns(2)
             with cal_col1:
-                default_hours = float(engine.get_observed_baseline("baseline_weekly_hours") or baseline_hours)
+                baseline_obs = engine.get_observed_baseline("baseline_weekly_hours") if hasattr(engine, "get_observed_baseline") else None
+                default_hours = float(baseline_obs) if baseline_obs is not None else float(baseline_hours)
                 baseline_weekly_hours_off = st.number_input(
                     "Carga semanal de referência (h) — ancorar em fonte oficial",
                     min_value=30.0, max_value=60.0,
@@ -249,7 +256,8 @@ with tab2:
                     st.success("Baseline de carga semanal registrado como observado.")
                     st.rerun()
             with cal_col2:
-                default_turnover = float(engine.get_observed_baseline("baseline_turnover_rate") or 0.35)
+                baseline_turnover_obs = engine.get_observed_baseline("baseline_turnover_rate") if hasattr(engine, "get_observed_baseline") else None
+                default_turnover = float(baseline_turnover_obs) if baseline_turnover_obs is not None else 0.35
                 baseline_turnover_off = st.number_input(
                     "Taxa de turnover baseline — ancorar em fonte oficial",
                     min_value=0.0, max_value=1.0,
