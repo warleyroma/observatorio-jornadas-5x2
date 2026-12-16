@@ -1,4 +1,4 @@
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from typing import Literal
 import numpy as np
 import pandas as pd
@@ -44,6 +44,14 @@ class FutureImpactEngine:
     noise_hiring_scale: float = 2.5
     noise_turnover_scale: float = 0.03
     noise_absenteeism_scale: float = 0.01
+
+    # Parâmetros de entrada (baseline) ancorados em dados oficiais do governo
+    # (IBGE SIDRA, RAIS, CAGED, Ipeadata, DATASUS, etc.). São preenchidos pelo
+    # usuário via set_observed_baseline() e usados para reportar quais entradas
+    # da simulação vêm de fonte oficial vs. pressupostos hipotéticos. Não alteram
+    # coeficientes de efeito (coef_*), apenas os valores de baseline do cenário.
+    observed_baselines: dict = field(default_factory=dict)
+    observed_baseline_meta: dict = field(default_factory=dict)
 
     @staticmethod
     def _horizon_factor(horizon: Literal["short_0_3m", "medium_3_12m", "long_gt_12m"]) -> float:
@@ -105,6 +113,84 @@ class FutureImpactEngine:
             "note": "Coeficientes não informados permanecem hipotéticos/uncalibrated.",
         }
 
+    def set_observed_baseline(
+        self,
+        param_id: str,
+        value: float,
+        source: str,
+        period: str | None = None,
+        nature: Literal["observed", "estimated", "derived"] = "observed",
+    ) -> None:
+        """
+        Registra um parâmetro de entrada (baseline) ancorado em dado oficial ou
+        outra fonte empírica. Não altera coeficientes de efeito (coef_*), apenas
+        os valores de entrada do cenário (ex.: horas semanais de referência,
+        sono baseline, rotatividade baseline).
+
+        Exemplo de uso com dados oficiais:
+            engine.set_observed_baseline(
+                "baseline_weekly_hours", 44.0,
+                source="IBGE SIDRA — PNAD Contínua",
+                period="2024",
+                nature="observed",
+            )
+        """
+        self.observed_baselines[param_id] = float(value)
+        self.observed_baseline_meta[param_id] = {
+            "source": source,
+            "period": period,
+            "nature": nature,
+            "calibration_status": "calibrated_empirically" if nature == "observed" else "calibrated_by_assumption",
+        }
+
+    def get_observed_baseline(self, param_id: str) -> float | None:
+        """Retorna o valor de baseline ancorado, ou None se não houver."""
+        return self.observed_baselines.get(param_id)
+
+    def baseline_calibration_specs(self) -> list[dict]:
+        """Retorna especificações dos parâmetros de entrada ancorados em fontes oficiais."""
+        specs: list[dict] = []
+        for param_id, value in self.observed_baselines.items():
+            meta = self.observed_baseline_meta.get(param_id, {})
+            specs.append(
+                {
+                    "param_id": param_id,
+                    "value": value,
+                    "nature": meta.get("nature", "observed"),
+                    "source": meta.get("source", ""),
+                    "period": meta.get("period"),
+                    "calibration_status": meta.get("calibration_status", "uncalibrated"),
+                }
+            )
+        return specs
+
+    def calibration_summary(self) -> dict:
+        """
+        Relatório consolidado de calibração: status de todos os coeficientes de
+        efeito e de todos os parâmetros de entrada ancorados.
+
+        Retorna dicionário com contagens e detalhes, adequado para exibição no
+        dashboard e para auditoria epistemológica.
+        """
+        coef_specs = self.parameter_specs()
+        calibrated_coefs = [s for s in coef_specs if s["calibration_status"] != "uncalibrated"]
+        uncalibrated_coefs = [s for s in coef_specs if s["calibration_status"] == "uncalibrated"]
+        baseline_specs = self.baseline_calibration_specs()
+        return {
+            "coeficientes_total": len(coef_specs),
+            "coeficientes_calibrados": len(calibrated_coefs),
+            "coeficientes_nao_calibrados": len(uncalibrated_coefs),
+            "coeficientes_calibrados_detalhe": calibrated_coefs,
+            "coeficientes_nao_calibrados_detalhe": uncalibrated_coefs,
+            "parametros_entrada_observados": baseline_specs,
+            "n_parametros_entrada_observados": len(baseline_specs),
+            "evidence_note": (
+                "Coeficientes de efeito permanecem hipotéticos a menos que calibrados com dados empíricos próprios. "
+                "Parâmetros de entrada podem ser ancorados em fontes oficiais do governo (IBGE SIDRA, RAIS, CAGED, "
+                "Ipeadata, DATASUS), mas isso não confere validade causal aos coeficientes de efeito."
+            ),
+        }
+
     def _resolve_coefs(
         self,
         coefficients: dict[str, float] | None,
@@ -138,10 +224,24 @@ class FutureImpactEngine:
         horizon: Literal["short_0_3m", "medium_3_12m", "long_gt_12m"] = "medium_3_12m",
         n_simulations: int = 2000,
         coefficients: dict[str, float] | None = None,
+        observed_baselines: dict[str, float] | None = None,
     ) -> dict:
         coefs = self._resolve_coefs(coefficients)
         rng = np.random.default_rng(self.seed)
         h_mult = self._horizon_factor(horizon)
+
+        # Parâmetros de entrada ancorados em dados oficiais sobrescrevem os
+        # valores passados por argumento quando informados.
+        if observed_baselines:
+            baseline_free_time_hours = float(
+                observed_baselines.get("baseline_free_time_hours", baseline_free_time_hours)
+            )
+            baseline_sleep_hours = float(
+                observed_baselines.get("baseline_sleep_hours", baseline_sleep_hours)
+            )
+            baseline_wellbeing_0_10 = float(
+                observed_baselines.get("baseline_wellbeing_0_10", baseline_wellbeing_0_10)
+            )
 
         # Efeito determinístico base (parametrização de cenário — coeficientes
         # podem ter sido calibrados via set_coefficients / calibrate_from_observed
@@ -207,10 +307,22 @@ class FutureImpactEngine:
         horizon: Literal["short_0_3m", "medium_3_12m", "long_gt_12m"] = "medium_3_12m",
         n_simulations: int = 2000,
         coefficients: dict[str, float] | None = None,
+        observed_baselines: dict[str, float] | None = None,
     ) -> dict:
         coefs = self._resolve_coefs(coefficients)
         rng = np.random.default_rng(self.seed + 101)
         h_mult = self._horizon_factor(horizon)
+
+        # Parâmetros de entrada ancorados em dados oficiais sobrescrevem os
+        # valores passados por argumento quando informados.
+        if observed_baselines:
+            headcount = int(observed_baselines.get("headcount", headcount))
+            baseline_turnover_rate = float(
+                observed_baselines.get("baseline_turnover_rate", baseline_turnover_rate)
+            )
+            baseline_absenteeism_rate = float(
+                observed_baselines.get("baseline_absenteeism_rate", baseline_absenteeism_rate)
+            )
 
         # Se a carga semanal é reduzida (ex.: -4h), pode haver necessidade de cobertura/contratação.
         coverage_pressure = max(-weekly_hours_delta / 44.0, 0.0) * (1.35 if continuous_operation else 0.85)
@@ -288,7 +400,7 @@ class FutureImpactEngine:
                 return "uncalibrated"
             return "calibrated_by_assumption"
 
-        return [
+        specs: list[dict] = [
             {
                 "param_id": "wb_hours_effect_coef",
                 "name": "Coeficiente de efeito da carga horária semanal sobre o bem-estar",
@@ -356,6 +468,24 @@ class FutureImpactEngine:
                 "calibration_status": status_of("coef_firm_coverage"),
             },
         ]
+
+        # Acrescenta parâmetros de entrada ancorados em fontes oficiais, se houver.
+        for spec in self.baseline_calibration_specs():
+            specs.append(
+                {
+                    "param_id": spec["param_id"],
+                    "name": f"Parâmetro de entrada (baseline) — {spec['param_id']}",
+                    "value": spec["value"],
+                    "unit": "variável_de_entrada",
+                    "nature": spec["nature"],
+                    "source": spec["source"],
+                    "justification": f"Valor ancorado em {spec.get('source', 'fonte oficial')} (período: {spec.get('period', 'não informado')}).",
+                    "limitations": "Parâmetro de entrada do cenário; não é coeficiente de efeito causal.",
+                    "calibration_status": spec["calibration_status"],
+                }
+            )
+
+        return specs
 
 
 # ============================================================================

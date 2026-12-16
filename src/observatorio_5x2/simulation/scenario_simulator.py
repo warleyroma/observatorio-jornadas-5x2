@@ -199,6 +199,7 @@ class WorkScheduleScenarioSimulator:
         baseline_turnover_rate: float = 0.35,
         baseline_absenteeism_rate: float = 0.04,
         n_simulations: int = 2000,
+        observed_baselines: dict[str, float] | None = None,
     ) -> ScenarioSimulationResult:
         # Validação explícita do cenário antes de projetar.
         validation_errors = config.validate()
@@ -221,6 +222,7 @@ class WorkScheduleScenarioSimulator:
             worker_choice_autonomy=config.worker_choice_autonomy,
             horizon=config.horizon,
             n_simulations=n_simulations,
+            observed_baselines=observed_baselines,
         )
 
         firm_proj = self.engine.project_firm_outcomes(
@@ -231,6 +233,7 @@ class WorkScheduleScenarioSimulator:
             baseline_absenteeism_rate=baseline_absenteeism_rate,
             horizon=config.horizon,
             n_simulations=n_simulations,
+            observed_baselines=observed_baselines,
         )
 
         notes = [

@@ -210,12 +210,109 @@ with tab2:
         if val_errors:
             st.error("Cenário customizado com inconsistências: " + "; ".join(val_errors))
 
-        single_res = sim.simulate_scenario(custom_cfg, baseline_weekly_hours=baseline_hours, n_simulations=n_sims)
+        # Persiste o engine no session_state para que calibrações de baseline
+        # sobrevivem a reruns do Streamlit.
+        if "impact_engine" not in st.session_state:
+            st.session_state.impact_engine = FutureImpactEngine(seed=42)
+        engine = st.session_state.impact_engine
+
+        # Compartilha a mesma instância calibrada com o simulador de cenário.
+        sim = WorkScheduleScenarioSimulator(seed=42)
+        sim.engine = engine
+
+        obs_baselines = dict(engine.observed_baselines) if engine.observed_baselines else None
+
+        # --- Calibração de parâmetros de entrada com dados oficiais do governo ---
+        with st.expander("Calibração de parâmetros de entrada com dados oficiais (IBGE SIDRA, RAIS, CAGED, Ipeadata, DATASUS)", expanded=False):
+            st.write(
+                "Ancore os parâmetros de **entrada** da simulação em séries oficiais do governo. "
+                "Isso **não calibra coeficientes de efeito** (bem-estar, sono, turnover), que permanecem "
+                "hipotéticos a menos que você insira dados empíricos próprios via `calibrate_from_observed`. "
+                "Bases oficiais não identificam escala 5x2 vs 6x1 diretamente; servem apenas como referência de entrada."
+            )
+            cal_col1, cal_col2 = st.columns(2)
+            with cal_col1:
+                default_hours = float(engine.get_observed_baseline("baseline_weekly_hours") or baseline_hours)
+                baseline_weekly_hours_off = st.number_input(
+                    "Carga semanal de referência (h) — ancorar em fonte oficial",
+                    min_value=30.0, max_value=60.0,
+                    value=default_hours,
+                    step=1.0,
+                )
+                if st.button("Registrar carga semanal como observada"):
+                    engine.set_observed_baseline(
+                        "baseline_weekly_hours", baseline_weekly_hours_off,
+                        source="Entrada do usuário (ancorar em fonte oficial: IBGE SIDRA / RAIS / CAGED)",
+                        period="não informado",
+                        nature="observed",
+                    )
+                    st.success("Baseline de carga semanal registrado como observado.")
+                    st.rerun()
+            with cal_col2:
+                default_turnover = float(engine.get_observed_baseline("baseline_turnover_rate") or 0.35)
+                baseline_turnover_off = st.number_input(
+                    "Taxa de turnover baseline — ancorar em fonte oficial",
+                    min_value=0.0, max_value=1.0,
+                    value=default_turnover,
+                    step=0.01,
+                    format="%.3f",
+                )
+                if st.button("Registrar turnover como observado"):
+                    engine.set_observed_baseline(
+                        "baseline_turnover_rate", baseline_turnover_off,
+                        source="Entrada do usuário (ancorar em fonte oficial: RAIS / CAGED)",
+                        period="não informado",
+                        nature="observed",
+                    )
+                    st.success("Baseline de turnover registrado como observado.")
+                    st.rerun()
+
+            st.markdown("#### Status de calibração atual")
+            cal_summary = engine.calibration_summary()
+            cal_rows = []
+            for s in cal_summary["parametros_entrada_observados"]:
+                cal_rows.append({
+                    "parâmetro": s["param_id"],
+                    "valor": s["value"],
+                    "natureza": s["nature"],
+                    "fonte": s["source"],
+                    "período": s.get("period") or "—",
+                    "status": s["calibration_status"],
+                })
+            if cal_rows:
+                st.dataframe(pd.DataFrame(cal_rows), use_container_width=True, hide_index=True)
+            else:
+                st.info("Nenhum parâmetro de entrada ancorado em fonte oficial ainda.")
+            st.caption(cal_summary["evidence_note"])
+
+        single_res = sim.simulate_scenario(
+            custom_cfg,
+            baseline_weekly_hours=baseline_hours,
+            n_simulations=n_sims,
+            observed_baselines=obs_baselines,
+        )
 
         # --- Badge epistêmico obrigatório (Tab 2: simulação não observada) ---
+        cal_summary = engine.calibration_summary()
+        has_observed_input = cal_summary["n_parametros_entrada_observados"] > 0
+        has_calibrated_coef = cal_summary["coeficientes_calibrados"] > 0
+
+        if has_observed_input and not has_calibrated_coef:
+            badge = (
+                "⚠️ **SIMULAÇÃO PARAMÉTRICA / MONTE CARLO — NÃO OBSERVADO — PARÂMETROS DE ENTRADA ANCORADOS EM DADOS OFICIAIS — "
+                "COEFICIENTES DE EFEITO HIPOTÉTICOS — NÃO É EVIDÊNCIA CAUSAL DA ESCALA 5x2 vs 6x1.** "
+            )
+        elif has_calibrated_coef:
+            badge = (
+                "⚠️ **SIMULAÇÃO PARAMÉTRICA / MONTE CARLO — NÃO OBSERVADO — ALGUNS PARÂMETROS CALIBRADOS — "
+                "COEFICIENTES DE EFEITO AINDA PODEM SER HIPOTÉTICOS — NÃO É EVIDÊNCIA CAUSAL POPULACIONAL.** "
+            )
+        else:
+            badge = (
+                "⚠️ **SIMULAÇÃO PARAMÉTRICA / MONTE CARLO — NÃO OBSERVADO — PARÂMETROS NÃO CALIBRADOS — NÃO É EVIDÊNCIA EMPIRÍCA.** "
+            )
         st.error(
-            "⚠️ **SIMULAÇÃO PARAMÉTRICA / MONTE CARLO — NÃO OBSERVADO — PARÂMETROS NÃO CALIBRADOS — NÃO É EVIDÊNCIA EMPIRÍCA.** "
-            "Os valores abaixo são projeções de cenário com coeficientes hipotéticos, não medições de efeito real da escala 5x2 vs 6x1."
+            badge + "Os valores abaixo são projeções de cenário com coeficientes hipotéticos, não medições de efeito real da escala 5x2 vs 6x1."
         )
 
         c1, c2, c3, c4 = st.columns(4)
@@ -233,19 +330,30 @@ with tab2:
         # --- Coeficientes de cenário utilizados (transparência de parâmetros) ---
         coeffs_wb = single_res.worker_projection.get("coefficients_used", {})
         coeffs_firm = single_res.firm_projection.get("coefficients_used", {})
-        with st.expander("Parâmetros de cenário utilizados nesta projeção (não calibrados por padrão)"):
+        with st.expander("Parâmetros de cenário utilizados nesta projeção (status de calibração)"):
             st.write(
-                "Os coeficientes abaixo são parâmetros de cenário hipotéticos. "
-                "Altere-os apenas se possuir fonte empírica para calibração."
+                "A tabela abaixo mostra cada parâmetro, seu valor, natureza (observado/estimado/derivado/hipotético) "
+                "e status de calibração. Coeficientes com status `uncalibrated` são hipotéticos e não constituem "
+                "evidência empírica. Parâmetros de entrada com status `calibrated_empirically` foram ancorados em "
+                "fonte oficial registrada pelo usuário."
             )
+            specs = engine.parameter_specs()
             param_rows = []
-            for k, v in {**coeffs_wb, **coeffs_firm}.items():
-                param_rows.append({"parâmetro": k, "valor": v})
+            for s in specs:
+                param_rows.append({
+                    "parâmetro": s["param_id"],
+                    "nome": s["name"],
+                    "valor": s["value"],
+                    "natureza": s["nature"],
+                    "status_calibração": s["calibration_status"],
+                    "fonte": s["source"],
+                })
             st.dataframe(pd.DataFrame(param_rows), use_container_width=True, hide_index=True)
             st.caption(
                 "Use `FutureImpactEngine.set_coefficients(...)` ou "
-                "`.calibrate_from_observed(...)` no código para substituir valores "
-                "hipotéticos por valores calibrados a partir de dados observados."
+                "`.calibrate_from_observed(...)` no código para substituir valores hipotéticos "
+                "por valores calibrados a partir de dados observados. Na aba 'Catálogo Oficial & Exportação' "
+                "você pode consultar as fontes oficiais disponíveis."
             )
 
         # --- Análise de sensibilidade dos coeficientes hipotéticos ---
@@ -254,7 +362,8 @@ with tab2:
                 "Varia cada coeficiente hipotético ±20% e mostra o impacto na média de "
                 "bem-estar projetado. Quanto maior o intervalo de saída, mais sensível é a projeção."
             )
-            engine = FutureImpactEngine(seed=42)
+            # Usa o engine persistido (pode conter coeficientes calibrados via session_state).
+            base_engine = engine
             fixed = dict(
                 baseline_free_time_hours=2.5,
                 baseline_sleep_hours=6.2,
@@ -271,7 +380,7 @@ with tab2:
                 "coef_wb_hours", "coef_wb_commute", "coef_wb_consecutive",
                 "coef_wb_autonomy", "coef_sleep_consecutive",
             ]:
-                base_val = float(getattr(engine, coef_name))
+                base_val = float(getattr(base_engine, coef_name))
                 for mult in (0.8, 1.2):
                     test_engine = FutureImpactEngine(seed=42)
                     test_engine.set_coefficients(**{coef_name: base_val * mult})
@@ -312,7 +421,7 @@ with tab2:
             wellbeing_score_0_10=single_res.worker_projection["wellbeing_0_10"]["mean"],
             is_observed_data=False,
             ci95=ci95,
-            parameters_used=FutureImpactEngine(seed=42).parameter_specs(),
+            parameters_used=engine.parameter_specs(),
         )
         st.markdown("#### Indicadores Consolidados do Trabalhador (`is_observed_data=False`)")
         kpi_df = ObservatoryIndicatorBuilder.to_dataframe(kpis)
