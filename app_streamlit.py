@@ -153,7 +153,7 @@ with tab1:
                     f"MAPE={'N/A' if summary['backtest_mape_pct'] is None else summary['backtest_mape_pct']}%"
                 ):
                     st.dataframe(pd.DataFrame(summary["forecast_table"]), use_container_width=True)
-                    st.caption(f"Frequência detectada: {summary['detected_period_season']} — {summary['frequency_note']}")
+                    st.caption(f"Frequência detectada: {summary.get('detected_period_season', 'não informada')} — {summary.get('frequency_note', '')}")
         except Exception as exc:  # noqa: BLE001
             st.error(f"Falha ao ler as projeções empíricas: {exc}")
 
@@ -220,7 +220,7 @@ with tab2:
         sim = WorkScheduleScenarioSimulator(seed=42)
         sim.engine = engine
 
-        obs_baselines = dict(engine.observed_baselines) if engine.observed_baselines else None
+        obs_baselines = dict(getattr(engine, "observed_baselines", {})) if getattr(engine, "observed_baselines", None) else None
 
         # --- Calibração de parâmetros de entrada com dados oficiais do governo ---
         with st.expander("Calibração de parâmetros de entrada com dados oficiais (IBGE SIDRA, RAIS, CAGED, Ipeadata, DATASUS)", expanded=False):
